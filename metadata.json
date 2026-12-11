@@ -1,0 +1,6 @@
+{
+  "name": "Local AI Workstation Hub",
+  "description": "Local-first, offline-capable Windows 11 AI Workstation, Application Manager, Model Hub, AI Brain Orchestrator, and Automated 2D Cartoon & Video Production Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

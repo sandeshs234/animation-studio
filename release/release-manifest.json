@@ -1,0 +1,38 @@
+{
+  "product": "Local AI Workstation Hub",
+  "version": "1.0.0",
+  "generatedAt": "2026-12-11T10:28:15.863Z",
+  "windowsInstallerNote": "Local-AI-Workstation-Setup.exe is not precompiled on Linux; reproducible Inno Setup (.iss) and Tauri 2 build scripts are included inside Hub/desktop/.",
+  "artifacts": [
+    {
+      "name": "Portable Edition (Windows 11)",
+      "filename": "Local-AI-Workstation-Portable.zip",
+      "description": "Complete portable D:\\AI-Workstation-Hub directory layout, START/STOP batch launchers, Python FastAPI backend, Tauri 2 config, Inno Setup script, and all 13 documentation guides.",
+      "sizeBytes": 915527,
+      "sha256": "a885cba98b09066212cbd471303d22d4d2e886ff42251ef6d3f73fb648b1d8d5",
+      "generatedAt": "2026-12-11T10:28:15.863Z",
+      "downloadUrl": "/api/release/download/Local-AI-Workstation-Portable.zip",
+      "available": true
+    },
+    {
+      "name": "Complete Source Code Archive",
+      "filename": "Local-AI-Workstation-Source.zip",
+      "description": "Full React + TypeScript + Express + SQLite + Python FastAPI + automated test suite source archive.",
+      "sizeBytes": 384089,
+      "sha256": "6806f4df701aa30f627b2f65b3b65f285937e7b3ce0f32489dfc90d531ddce39",
+      "generatedAt": "2026-12-11T10:28:15.863Z",
+      "downloadUrl": "/api/release/download/Local-AI-Workstation-Source.zip",
+      "available": true
+    },
+    {
+      "name": "SHA256 Checksums",
+      "filename": "SHA256SUMS.txt",
+      "description": "Cryptographic SHA256 verification file for release packages.",
+      "sizeBytes": 198,
+      "sha256": "6227466e114169dfb8481fec1bb6d73eed0db5a3d01d898505cffbfee9d9ce0c",
+      "generatedAt": "2026-12-11T10:28:15.863Z",
+      "downloadUrl": "/api/release/download/SHA256SUMS.txt",
+      "available": true
+    }
+  ]
+}

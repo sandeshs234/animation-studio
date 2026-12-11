@@ -1,0 +1,1305 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  CheckCircle2,
+  ClipboardCheck,
+  Download,
+  Film,
+  LayoutGrid,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Scissors,
+  ShieldCheck,
+  Sparkles,
+  Subtitles,
+  Trees,
+  Video,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+import {
+  AssetRecord,
+  CharacterRig,
+  EnvironmentPreset,
+  ProjectCreditEntry,
+  StudioProject,
+  StudioScene,
+  VoiceProfile,
+} from '../types/workstation';
+import { PuppetPreview } from './PuppetPreview';
+
+export type StudioTabId =
+  | 'stage'
+  | 'story'
+  | 'storyboard'
+  | 'environments'
+  | 'post'
+  | 'editor'
+  | 'qc';
+
+interface VideoStudioViewProps {
+  characters: CharacterRig[];
+  voices: VoiceProfile[];
+  projects: StudioProject[];
+  assets?: AssetRecord[];
+  environments?: EnvironmentPreset[];
+  activeProjectId?: string | null;
+  onSelectProject?: (id: string) => void;
+  forcedTab?: StudioTabId;
+  onCreatePlan: (payload: {
+    title: string;
+    creationMode: 'title' | 'character' | 'story';
+    genre?: string;
+    moralLesson?: string;
+    targetAudience?: string;
+    seriesName?: string;
+    episodeNumber?: number;
+    language: 'nepali' | 'english' | 'bilingual';
+    aspectRatio: '9:16' | '16:9' | 'both';
+    targetDurationSec: number;
+    animationStyle: string;
+    storyInput: string;
+    characterPrompt: string;
+    characterIds: string[];
+    assetIds?: string[];
+  }) => Promise<StudioProject>;
+  onRenderMp4: (projectId: string) => Promise<StudioProject>;
+  onRefresh?: () => Promise<void>;
+}
+
+const SHOT_TYPES: StudioScene['shotType'][] = [
+  'establishing',
+  'wide',
+  'medium',
+  'close_up',
+  'extreme_close_up',
+  'two_shot',
+  'over_shoulder',
+  'reaction',
+];
+
+export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
+  characters,
+  voices,
+  projects,
+  assets = [],
+  environments = [],
+  activeProjectId = null,
+  onSelectProject,
+  forcedTab,
+  onCreatePlan,
+  onRenderMp4,
+  onRefresh,
+}) => {
+  const [activeProject, setActiveProject] = useState<StudioProject | null>(
+    () => projects.find((p) => p.id === activeProjectId) || projects[0] || null
+  );
+  const [viewMode, setViewMode] = useState<'create' | 'workspace'>(projects.length > 0 ? 'workspace' : 'create');
+  const [studioTab, setStudioTab] = useState<StudioTabId>(forcedTab || 'stage');
+
+  // Creation form state
+  const [creationMode, setCreationMode] = useState<'title' | 'character' | 'story'>('title');
+  const [title, setTitle] = useState('Muna and the Singing Mountain Stream');
+  const [genre, setGenre] = useState('Children Moral Adventure');
+  const [moralLesson, setMoralLesson] = useState('Kindness, curiosity, and teamwork brighten every village.');
+  const [seriesName, setSeriesName] = useState('Himalayan Village Tales');
+  const [episodeNumber, setEpisodeNumber] = useState(1);
+  const [characterPrompt, setCharacterPrompt] = useState('Muna in a crimson kurta and Bhalu Dai the gentle bear');
+  const [storyInput, setStoryInput] = useState('');
+  const [language, setLanguage] = useState<'nepali' | 'english' | 'bilingual'>('bilingual');
+  const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | 'both'>('16:9');
+  const [targetDurationSec, setTargetDurationSec] = useState(20);
+  const [animationStyle] = useState('2D Reusable Puppet Rig');
+  const [selectedCharIds, setSelectedCharIds] = useState<string[]>(() => characters.slice(0, 2).map((c) => c.id));
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(() =>
+    assets.filter((a) => a.status === 'downloaded' && !a.quarantined).slice(0, 3).map((a) => a.id)
+  );
+  const [planning, setPlanning] = useState(false);
+
+  // Production Workspace state
+  const [leftTab, setLeftTab] = useState<'scenes' | 'characters' | 'stages'>('scenes');
+  const [selectedSceneIdx, setSelectedSceneIdx] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [visemeIdx, setVisemeIdx] = useState(0);
+  const [rendering, setRendering] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
+  const [checkingContinuity, setCheckingContinuity] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [creditsReport, setCreditsReport] = useState<ProjectCreditEntry[]>([]);
+  const [creditsText, setCreditsText] = useState('');
+  const [swapFromId, setSwapFromId] = useState('');
+  const [swapToId, setSwapToId] = useState('');
+
+  useEffect(() => {
+    if (forcedTab) {
+      setStudioTab(forcedTab);
+      if (projects.length > 0) setViewMode('workspace');
+    }
+  }, [forcedTab, projects.length]);
+
+  useEffect(() => {
+    if (activeProjectId) {
+      const target = projects.find((p) => p.id === activeProjectId);
+      if (target) {
+        setActiveProject(target);
+        return;
+      }
+    }
+    if (activeProject) {
+      const latest = projects.find((p) => p.id === activeProject.id);
+      if (latest) setActiveProject(latest);
+    } else if (projects[0]) {
+      setActiveProject(projects[0]);
+    }
+  }, [projects, activeProject, activeProjectId]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setInterval(() => {
+      setVisemeIdx((v) => v + 1);
+    }, 220);
+    return () => clearInterval(timer);
+  }, [playing]);
+
+  const handlePlanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPlanning(true);
+    setRenderError(null);
+    try {
+      const proj = await onCreatePlan({
+        title,
+        creationMode,
+        genre,
+        moralLesson,
+        seriesName,
+        episodeNumber,
+        language,
+        aspectRatio,
+        targetDurationSec,
+        animationStyle,
+        storyInput,
+        characterPrompt,
+        characterIds: selectedCharIds,
+        assetIds: selectedAssetIds,
+      });
+      setActiveProject(proj);
+      onSelectProject?.(proj.id);
+      setSelectedSceneIdx(0);
+      setViewMode('workspace');
+      setStudioTab(forcedTab || 'stage');
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const saveProjectPatch = async (patch: Partial<StudioProject>, notice?: string) => {
+    if (!activeProject) return;
+    setSavingProject(true);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<{ project: StudioProject }>(`/api/studio/projects/${activeProject.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      setActiveProject(res.project);
+      if (notice) setStatusNotice(notice);
+      await onRefresh?.();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Failed to save project');
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const updateCurrentScene = (patch: Partial<StudioScene>) => {
+    if (!activeProject) return;
+    const nextScenes = activeProject.scenes.map((s, idx) =>
+      idx === selectedSceneIdx ? { ...s, ...patch } : s
+    );
+    setActiveProject({ ...activeProject, scenes: nextScenes });
+  };
+
+  const handleRunContinuity = async () => {
+    if (!activeProject) return;
+    setCheckingContinuity(true);
+    try {
+      const res = await apiRequest<{ project: StudioProject; continuity: { verified: boolean; issues: string[] } }>(
+        `/api/studio/projects/${activeProject.id}/continuity`,
+        { method: 'POST' }
+      );
+      setActiveProject(res.project);
+      setStatusNotice(
+        res.continuity.verified
+          ? 'Continuity verification passed with zero issues.'
+          : `Found ${res.continuity.issues.length} continuity item(s) to review.`
+      );
+      await onRefresh?.();
+    } finally {
+      setCheckingContinuity(false);
+    }
+  };
+
+  const handleLoadCredits = async () => {
+    if (!activeProject) return;
+    const res = await apiRequest<{ credits: ProjectCreditEntry[]; textReport: string }>(
+      `/api/studio/projects/${activeProject.id}/credits`
+    );
+    setCreditsReport(res.credits);
+    setCreditsText(res.textReport);
+  };
+
+  const handleSwapCharacter = async () => {
+    if (!activeProject || !swapFromId || !swapToId || swapFromId === swapToId) return;
+    const nextCharIds = Array.from(
+      new Set(activeProject.characterIds.map((id) => (id === swapFromId ? swapToId : id)))
+    );
+    const nextScenes = activeProject.scenes.map((s) => ({
+      ...s,
+      characterIds: Array.from(new Set(s.characterIds.map((id) => (id === swapFromId ? swapToId : id)))),
+    }));
+    await saveProjectPatch(
+      { characterIds: nextCharIds, scenes: nextScenes },
+      'Swapped character across all scenes cleanly without rebuilding.'
+    );
+  };
+
+  const handleRender = async () => {
+    if (!activeProject) return;
+    setRendering(true);
+    setRenderError(null);
+    try {
+      const updated = await onRenderMp4(activeProject.id);
+      setActiveProject(updated);
+      setStatusNotice('Rendered real MP4 via FFmpeg.');
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'FFmpeg render failed');
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  if (viewMode === 'create' || !activeProject) {
+    const safeAssets = assets.filter((a) => !a.quarantined && a.status === 'downloaded');
+    return (
+      <div className="max-w-4xl mx-auto space-y-6">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+            <div>
+              <h2 className="text-xl font-bold tracking-tight">Create a Cartoon Story</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Automated 25-stage Nepali &amp; English children&apos;s cartoon pipeline powered by reusable 2D puppet rigs.
+              </p>
+            </div>
+            {projects.length > 0 && (
+              <button
+                onClick={() => { setActiveProject(projects[0]); setViewMode('workspace'); }}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Open Recent Project ({projects[0].title})
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={handlePlanSubmit} className="mt-5 space-y-5">
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-2">Creation Mode</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'title', label: 'A. Story Title' },
+                    { id: 'character', label: 'B. Character Prompt' },
+                    { id: 'story', label: 'C. Complete Story' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    type="button"
+                    key={m.id}
+                    onClick={() => setCreationMode(m.id)}
+                    className={`px-3 py-2.5 text-xs font-medium rounded-lg border text-left transition-colors ${
+                      creationMode === m.id
+                        ? 'ws-accent-border ws-accent-soft font-semibold'
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-[#111317]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block mb-1 text-slate-500">Story Title</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                />
+              </div>
+
+              <div>
+                <label className="block mb-1 text-slate-500">Language</label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value as typeof language)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                >
+                  <option value="nepali">Nepali (नेपाली)</option>
+                  <option value="english">English</option>
+                  <option value="bilingual">Bilingual (Nepali + English)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block mb-1 text-slate-500">Series &amp; Genre</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <input value={seriesName} onChange={(e) => setSeriesName(e.target.value)} placeholder="Series" className="col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]" />
+                  <input type="number" min={1} value={episodeNumber} onChange={(e) => setEpisodeNumber(Number(e.target.value))} className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317] font-mono" />
+                </div>
+              </div>
+
+              <div>
+                <label className="block mb-1 text-slate-500">Moral Lesson &amp; Genre</label>
+                <input value={moralLesson} onChange={(e) => setMoralLesson(e.target.value)} placeholder="Moral takeaway..." className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]" />
+              </div>
+
+              <div>
+                <label className="block mb-1 text-slate-500">Output Format</label>
+                <select
+                  value={aspectRatio}
+                  onChange={(e) => setAspectRatio(e.target.value as typeof aspectRatio)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                >
+                  <option value="16:9">16:9 Landscape (1080p target)</option>
+                  <option value="9:16">9:16 Vertical Shorts / Reels</option>
+                  <option value="both">Both 9:16 &amp; 16:9</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block mb-1 text-slate-500">Target Duration (seconds)</label>
+                <input
+                  type="number"
+                  min={8}
+                  max={180}
+                  value={targetDurationSec}
+                  onChange={(e) => setTargetDurationSec(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317] font-mono tabular-nums"
+                />
+              </div>
+            </div>
+
+            {creationMode !== 'title' && (
+              <div className="text-xs">
+                <label className="block mb-1 text-slate-500">Character Description &amp; Identity Notes</label>
+                <input
+                  value={characterPrompt}
+                  onChange={(e) => setCharacterPrompt(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                />
+              </div>
+            )}
+
+            {creationMode === 'story' && (
+              <div className="text-xs">
+                <label className="block mb-1 text-slate-500">Complete Story &amp; Dialogue Lines</label>
+                <textarea
+                  rows={4}
+                  value={storyInput}
+                  onChange={(e) => setStoryInput(e.target.value)}
+                  placeholder="Enter scene lines or dialogue in Nepali and/or English..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                />
+              </div>
+            )}
+
+            <div className="text-xs">
+              <label className="block mb-2 text-slate-500">Reuse Validated Character Rigs (Identity Preserved)</label>
+              <div className="flex flex-wrap gap-2">
+                {characters.map((c) => {
+                  const active = selectedCharIds.includes(c.id);
+                  return (
+                    <button
+                      type="button"
+                      key={c.id}
+                      onClick={() =>
+                        setSelectedCharIds((prev) =>
+                          prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-lg border text-xs ${
+                        active
+                          ? 'ws-accent-bg text-slate-950 font-semibold border-transparent'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      {c.name} ({c.readiness.overallPct}% ready)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {safeAssets.length > 0 && (
+              <div className="text-xs">
+                <label className="block mb-2 text-slate-500">Attach Verified Offline Assets (for Credits Report)</label>
+                <div className="flex flex-wrap gap-2">
+                  {safeAssets.map((a) => {
+                    const active = selectedAssetIds.includes(a.id);
+                    return (
+                      <button
+                        type="button"
+                        key={a.id}
+                        onClick={() =>
+                          setSelectedAssetIds((prev) =>
+                            prev.includes(a.id) ? prev.filter((x) => x !== a.id) : [...prev, a.id]
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded border text-[11px] ${
+                          active ? 'border-cyan-500 bg-cyan-500/10 text-cyan-400' : 'border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {a.title} ({a.licenseName})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="text-xs text-slate-500">
+                Style: {animationStyle} · Runs 100% offline with 0 GB Diffusion VRAM required
+              </div>
+              <button
+                type="submit"
+                disabled={planning}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold ws-accent-bg text-slate-950"
+              >
+                <Sparkles className="w-4 h-4" />
+                {planning ? 'Generating 25-Stage Plan...' : 'Create Production Plan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const currentScene = activeProject.scenes[selectedSceneIdx] || activeProject.scenes[0];
+  const sceneChar =
+    characters.find((c) => currentScene?.characterIds.includes(c.id)) || characters[0];
+  const currentViseme =
+    playing && currentScene?.phonemes.length
+      ? currentScene.phonemes[visemeIdx % currentScene.phonemes.length].viseme
+      : 'REST';
+
+  return (
+    <div className="space-y-4">
+      {/* Studio Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] px-4 py-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Film className="w-4 h-4 ws-accent-text shrink-0" />
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold truncate">
+              {activeProject.title} <span className="text-xs font-normal text-slate-500">· Ep {activeProject.episodeNumber}</span>
+            </h2>
+            <div className="text-[11px] text-slate-500">
+              {activeProject.language} · {activeProject.aspectRatio} · {activeProject.storyboardApproved ? 'Storyboard Approved' : 'Storyboard Draft'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setViewMode('create')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+          >
+            <Plus className="w-3.5 h-3.5" /> New Story
+          </button>
+          <button
+            onClick={() => saveProjectPatch({ scenes: activeProject.scenes, moralLesson: activeProject.moralLesson }, 'Saved project edits to SQLite.')}
+            disabled={savingProject}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+          >
+            <Save className="w-3.5 h-3.5" /> {savingProject ? 'Saving...' : 'Save Edits'}
+          </button>
+          <button
+            onClick={handleRender}
+            disabled={rendering}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950"
+          >
+            <Video className="w-3.5 h-3.5" />
+            {rendering ? 'Rendering via FFmpeg...' : 'Render & Export MP4'}
+          </button>
+          {activeProject.outputVideoUrl && (
+            <a
+              href={activeProject.outputVideoUrl}
+              download
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 text-white"
+            >
+              <Download className="w-3.5 h-3.5" /> Download MP4
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Studio Sub-Navigation Tabs */}
+      <div className="flex flex-wrap gap-1.5 p-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] text-xs">
+        {(
+          [
+            { id: 'stage', label: 'Puppet Stage & Timeline', icon: Film },
+            { id: 'story', label: 'Story & Script Editor', icon: BookOpen },
+            { id: 'storyboard', label: 'Storyboard & Director', icon: LayoutGrid },
+            { id: 'environments', label: 'Environments & Props', icon: Trees },
+            { id: 'editor', label: 'Video Editor', icon: Scissors },
+            { id: 'post', label: 'Subtitles & Credits', icon: Subtitles },
+            { id: 'qc', label: 'Quality Control', icon: ShieldCheck },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => {
+                setStudioTab(tab.id);
+                if (tab.id === 'post' || tab.id === 'qc') handleLoadCredits();
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                studioTab === tab.id
+                  ? 'ws-accent-bg text-slate-950 font-semibold'
+                  : 'text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" /> {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {statusNotice && (
+        <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400">
+          {statusNotice}
+        </div>
+      )}
+      {renderError && (
+        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+          {renderError}
+        </div>
+      )}
+
+      {/* TAB 1: PUPPET STAGE & TIMELINE */}
+      {studioTab === 'stage' && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-3 flex flex-col">
+              <div className="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#111317] mb-3">
+                {(['scenes', 'characters', 'stages'] as const).map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setLeftTab(t)}
+                    className={`flex-1 py-1 text-[11px] font-medium rounded capitalize ${
+                      leftTab === t ? 'ws-accent-bg text-slate-950 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
+                    {t === 'stages' ? '25 Stages' : t}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1.5 max-h-[380px] overflow-y-auto text-xs">
+                {leftTab === 'scenes' &&
+                  activeProject.scenes.map((s, idx) => (
+                    <button
+                      key={s.id}
+                      onClick={() => setSelectedSceneIdx(idx)}
+                      className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
+                        idx === selectedSceneIdx
+                          ? 'ws-accent-border ws-accent-soft'
+                          : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-[#111317]'
+                      }`}
+                    >
+                      <div className="font-medium truncate">{s.title}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        {s.durationSec}s · {s.shotType} · {s.action}
+                      </div>
+                    </button>
+                  ))}
+
+                {leftTab === 'characters' && (
+                  <div className="space-y-3">
+                    {characters
+                      .filter((c) => activeProject.characterIds.includes(c.id))
+                      .map((c) => (
+                        <div key={c.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                          <div className="font-medium">{c.name}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">{c.outfit}</div>
+                          <div className="text-[11px] text-emerald-500 mt-1">
+                            Readiness {c.readiness.overallPct}% · Identity Locked
+                          </div>
+                        </div>
+                      ))}
+
+                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-800 space-y-2">
+                      <div className="font-semibold text-[11px]">Swap Character Without Rebuilding</div>
+                      <select value={swapFromId} onChange={(e) => setSwapFromId(e.target.value)} className="w-full px-2 py-1 rounded border border-slate-700 bg-transparent text-[11px]">
+                        <option value="">Select character to replace...</option>
+                        {characters.filter((c) => activeProject.characterIds.includes(c.id)).map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                      <select value={swapToId} onChange={(e) => setSwapToId(e.target.value)} className="w-full px-2 py-1 rounded border border-slate-700 bg-transparent text-[11px]">
+                        <option value="">Replacement character...</option>
+                        {characters.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                      <button type="button" onClick={handleSwapCharacter} className="w-full py-1 rounded ws-accent-bg text-slate-950 font-semibold text-[11px]">
+                        Swap Across Scenes
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {leftTab === 'stages' &&
+                  activeProject.stages.map((st) => (
+                    <div key={st.step} className="flex items-center justify-between py-1.5 px-2 border-b border-slate-200/50 dark:border-slate-800/50">
+                      <span className="truncate">
+                        <span className="font-mono text-slate-500 mr-1.5">{String(st.step).padStart(2, '0')}</span>
+                        {st.name}
+                      </span>
+                      <span className={`text-[10px] font-mono ${st.status === 'completed' ? 'text-emerald-500' : 'text-slate-500'}`}>
+                        {st.status}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-4 space-y-3">
+              {sceneChar && currentScene && (
+                <PuppetPreview
+                  character={sceneChar}
+                  action={currentScene.action}
+                  expression={currentScene.expression}
+                  viseme={currentViseme}
+                  camera={currentScene.camera}
+                  backgroundName={currentScene.background}
+                  dialogue={currentScene.dialogue}
+                  playing={playing}
+                  aspectRatio={activeProject.aspectRatio}
+                />
+              )}
+
+              <div className="flex items-center justify-between">
+                <button
+                  onClick={() => setPlaying((p) => !p)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  {playing ? 'Pause Puppet Preview' : 'Play Lip-Sync Preview'}
+                </button>
+                <div className="text-xs font-mono tabular-nums text-slate-500">
+                  Progress: {activeProject.progress}% · Continuity {activeProject.continuityVerified ? 'Verified' : `${activeProject.continuityIssues.length} issues`}
+                </div>
+              </div>
+
+              {activeProject.outputVideoUrl && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Real FFmpeg MP4 Export Ready</span>
+                  </div>
+                  <video
+                    src={activeProject.outputVideoUrl}
+                    controls
+                    className="w-full max-h-48 rounded-lg bg-black border border-slate-800"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-4 space-y-3 text-xs">
+              <h3 className="text-sm font-semibold">Scene Controls</h3>
+              {currentScene && (
+                <>
+                  <div>
+                    <label className="block mb-1 text-slate-500">Body Action</label>
+                    <select
+                      value={currentScene.action}
+                      onChange={(e) => updateCurrentScene({ action: e.target.value as StudioScene['action'] })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                    >
+                      {(['talk', 'walk', 'run', 'jump', 'wave', 'sit', 'dance', 'turn'] as const).map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block mb-1 text-slate-500">Facial Expression</label>
+                    <select
+                      value={currentScene.expression}
+                      onChange={(e) => updateCurrentScene({ expression: e.target.value as StudioScene['expression'] })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                    >
+                      {(['happy', 'curious', 'surprised', 'calm', 'excited'] as const).map((ex) => (
+                        <option key={ex} value={ex}>{ex}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block mb-1 text-slate-500">Camera &amp; Transition</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={currentScene.camera}
+                        onChange={(e) => updateCurrentScene({ camera: e.target.value as StudioScene['camera'] })}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                      >
+                        {(['wide', 'medium', 'close_up', 'pan_left', 'zoom_in'] as const).map((cm) => (
+                          <option key={cm} value={cm}>{cm}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={currentScene.transition}
+                        onChange={(e) => updateCurrentScene({ transition: e.target.value as StudioScene['transition'] })}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                      >
+                        {(['cut', 'crossfade', 'wipe'] as const).map((tr) => (
+                          <option key={tr} value={tr}>{tr}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1 text-slate-500">
+                    <div><strong>Location:</strong> {currentScene.location} ({currentScene.timeOfDay})</div>
+                    <div><strong>Voice:</strong> {voices[0]?.name}</div>
+                    <div><strong>SFX:</strong> {currentScene.sfx}</div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-4 space-y-2">
+            <div className="text-xs font-semibold">Multi-Track Production Timeline</div>
+            {[
+              { label: 'Video & BG', color: 'bg-cyan-500/25 border-cyan-500/40' },
+              { label: 'Character Rig', color: 'bg-emerald-500/25 border-emerald-500/40' },
+              { label: 'Dialogue & Viseme', color: 'bg-amber-500/25 border-amber-500/40' },
+              { label: 'SFX & Ambience', color: 'bg-indigo-500/25 border-indigo-500/40' },
+              { label: 'Camera Keyframes', color: 'bg-slate-500/25 border-slate-500/40' },
+            ].map((track) => (
+              <div key={track.label} className="grid grid-cols-12 items-center gap-2 text-[11px]">
+                <div className="col-span-3 sm:col-span-2 text-slate-500 truncate">{track.label}</div>
+                <div className="col-span-9 sm:col-span-10 flex gap-1.5">
+                  {activeProject.scenes.map((s, idx) => (
+                    <button
+                      key={s.id}
+                      onClick={() => setSelectedSceneIdx(idx)}
+                      style={{ flex: s.durationSec }}
+                      className={`h-6 rounded border px-2 text-left truncate transition-opacity ${track.color} ${
+                        idx === selectedSceneIdx ? 'ring-1 ring-cyan-400' : 'opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      S{s.index} ({s.durationSec}s)
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* TAB 2: STORY WRITING ROOM & CONTINUITY CHECKER */}
+      {studioTab === 'story' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold">Story &amp; Dialogue Writing Room</h3>
+                <p className="text-slate-500">Edit moral theme, scene dialogue (Devanagari/English), and narration before storyboard approval.</p>
+              </div>
+              <button
+                onClick={() => saveProjectPatch({ moralLesson: activeProject.moralLesson, scenes: activeProject.scenes }, 'Updated script and rebuilt subtitle timeline.')}
+                className="px-3.5 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
+              >
+                Save Script &amp; Re-check
+              </button>
+            </div>
+
+            <div>
+              <label className="block mb-1 text-slate-500">Moral Lesson / Story Theme</label>
+              <input
+                value={activeProject.moralLesson}
+                onChange={(e) => setActiveProject({ ...activeProject, moralLesson: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+              />
+            </div>
+
+            <div className="space-y-3">
+              {activeProject.scenes.map((s, idx) => (
+                <div key={s.id} className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">{s.title}</span>
+                    <span className="text-slate-500 font-mono">{s.durationSec}s · {s.language}</span>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={s.dialogue}
+                    onChange={(e) => {
+                      const next = activeProject.scenes.map((sc, i) => (i === idx ? { ...sc, dialogue: e.target.value } : sc));
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    className="w-full p-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#181B22]"
+                    style={{ fontFamily: "'Noto Sans Devanagari', 'Inter', sans-serif" }}
+                  />
+                  <input
+                    value={s.narration}
+                    onChange={(e) => {
+                      const next = activeProject.scenes.map((sc, i) => (i === idx ? { ...sc, narration: e.target.value } : sc));
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    placeholder="Optional narrator line..."
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#181B22]"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <aside className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4 h-fit">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <ClipboardCheck className="w-4 h-4 ws-accent-text" /> Continuity &amp; Logic Check
+              </h3>
+              <button
+                onClick={handleRunContinuity}
+                disabled={checkingContinuity}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700"
+              >
+                <RefreshCw className={`w-3 h-3 ${checkingContinuity ? 'animate-spin' : ''}`} /> Run Check
+              </button>
+            </div>
+
+            {activeProject.continuityVerified ? (
+              <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>All scene locations, lighting shifts, rig views, dialogue, and linked asset licenses passed continuity validation.</div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {activeProject.continuityIssues.map((issue, idx) => (
+                  <div key={idx} className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{issue}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {/* TAB 3: STORYBOARD & DIRECTOR */}
+      {studioTab === 'storyboard' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold">Storyboard &amp; Shot Director</h3>
+              <p className="text-slate-500">Review framing, lighting, transitions, and approve storyboard before final 1080p render.</p>
+            </div>
+            <button
+              onClick={() => saveProjectPatch({ storyboardApproved: !activeProject.storyboardApproved }, activeProject.storyboardApproved ? 'Storyboard marked as draft.' : 'Storyboard approved for production!')}
+              className={`px-4 py-2 font-semibold rounded-lg ${
+                activeProject.storyboardApproved ? 'bg-emerald-600 text-white' : 'ws-accent-bg text-slate-950'
+              }`}
+            >
+              {activeProject.storyboardApproved ? 'Storyboard Approved' : 'Approve Storyboard'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {activeProject.scenes.map((s, idx) => (
+              <div key={s.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Panel {s.index}: {s.location}</span>
+                  <span className="font-mono text-slate-500">{s.durationSec}s</span>
+                </div>
+                <div className="h-24 rounded-lg bg-[#0D1016] border border-slate-800 p-2.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-[11px] text-cyan-400">
+                    <span>{s.shotType}</span>
+                    <span>{s.timeOfDay}</span>
+                  </div>
+                  <div className="text-slate-300 line-clamp-2" style={{ fontFamily: "'Noto Sans Devanagari', 'Inter', sans-serif" }}>
+                    {s.dialogue}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={s.shotType}
+                    onChange={(e) => {
+                      const next = activeProject.scenes.map((sc, i) =>
+                        i === idx ? { ...sc, shotType: e.target.value as StudioScene['shotType'] } : sc
+                      );
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    className="px-2 py-1 rounded border border-slate-700 bg-transparent"
+                  >
+                    {SHOT_TYPES.map((st) => <option key={st} value={st}>{st}</option>)}
+                  </select>
+                  <select
+                    value={s.transition}
+                    onChange={(e) => {
+                      const next = activeProject.scenes.map((sc, i) =>
+                        i === idx ? { ...sc, transition: e.target.value as StudioScene['transition'] } : sc
+                      );
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    className="px-2 py-1 rounded border border-slate-700 bg-transparent"
+                  >
+                    <option value="crossfade">crossfade</option>
+                    <option value="cut">cut</option>
+                    <option value="wipe">wipe</option>
+                  </select>
+                </div>
+                <div className="text-[11px] text-slate-500">Lighting: {s.lighting}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: ENVIRONMENTS & PROPS */}
+      {studioTab === 'environments' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold">Reusable Environment &amp; Prop Presets</h3>
+              <p className="text-slate-500">Apply consistent day/night/weather scenes directly to active Scene {currentScene?.index}.</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {environments.map((env) => (
+              <div key={env.id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-3">
+                <div className="h-20 rounded-lg overflow-hidden border border-slate-800 flex flex-col">
+                  <div className="flex-1" style={{ backgroundColor: env.skyColor }} />
+                  <div className="h-7" style={{ backgroundColor: env.groundColor }} />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold">{env.name}</div>
+                    <div className="text-slate-500">{env.category} · {env.timeOfDay} · {env.weather} · {env.season}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const nextScenes = activeProject.scenes.map((sc, i) =>
+                        i === selectedSceneIdx
+                          ? {
+                              ...sc,
+                              background: env.name,
+                              location: env.name,
+                              timeOfDay: env.timeOfDay,
+                              props: env.props,
+                              lighting: `${env.timeOfDay} ${env.weather} (${env.season})`,
+                            }
+                          : sc
+                      );
+                      saveProjectPatch({ scenes: nextScenes }, `Applied "${env.name}" environment preset to Scene ${currentScene.index}.`);
+                    }}
+                    className="px-3 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
+                  >
+                    Apply to Scene {currentScene?.index}
+                  </button>
+                </div>
+                <div className="text-slate-400">Layers: {env.layers.join(' · ')}</div>
+                <div className="text-slate-500">Props: {env.props.join(', ')}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: SUBTITLES (.SRT) & PROJECT CREDITS REPORT */}
+      {studioTab === 'post' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-semibold">Nepali &amp; English Subtitles (.SRT)</h3>
+              <div className="flex gap-1.5">
+                {(['bilingual', 'nepali', 'english'] as const).map((mode) => (
+                  <a
+                    key={mode}
+                    href={`/api/studio/projects/${activeProject.id}/subtitles.srt?mode=${mode}`}
+                    download={`${activeProject.id}-${mode}.srt`}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-cyan-500 capitalize"
+                  >
+                    Export {mode}.srt
+                  </a>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
+              <div className="text-slate-500 mb-1">Nepali Devanagari Font Check (Noto Sans Devanagari)</div>
+              <div className="text-sm text-cyan-400" style={{ fontFamily: "'Noto Sans Devanagari', sans-serif" }}>
+                नमस्ते साथीहरू! पहाडको सानो लालटिन चम्किरहेको छ। (Font rendering active)
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {activeProject.subtitles.map((cue) => (
+                <div key={cue.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317]">
+                  <div className="font-mono text-[11px] text-slate-500">{cue.startSec}s → {cue.endSec}s</div>
+                  <div className="mt-1" style={{ fontFamily: "'Noto Sans Devanagari', 'Inter', sans-serif" }}>{cue.nepaliText}</div>
+                  {cue.englishText !== cue.nepaliText && <div className="text-slate-400 mt-0.5">{cue.englishText}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">Project Asset Credits &amp; License Report</h3>
+              <button onClick={handleLoadCredits} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700">
+                Refresh Report
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {creditsReport.map((c) => (
+                <div key={c.assetId} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-1">
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>{c.title}</span>
+                    <span className="text-emerald-500">{c.licenseName}</span>
+                  </div>
+                  <div className="text-slate-500">Author: {c.author} · Commercial use: {c.commercialUse}</div>
+                  <div className="text-slate-400">{c.attributionText}</div>
+                </div>
+              ))}
+              {creditsReport.length === 0 && (
+                <div className="text-slate-500">No external assets attached to this project yet.</div>
+              )}
+            </div>
+
+            {creditsText && (
+              <textarea
+                readOnly
+                rows={4}
+                value={creditsText}
+                className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] font-mono text-[11px]"
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: INTEGRATED VIDEO EDITOR */}
+      {studioTab === 'editor' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold">Integrated Non-Destructive Video Editor</h3>
+              <p className="text-slate-500">
+                Reorder scenes, trim clip durations, adjust transitions, and export final 1080p/9:16 MP4 via FFmpeg.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono tabular-nums text-slate-500">
+                Total Runtime: {activeProject.scenes.reduce((s, sc) => s + sc.durationSec, 0)}s
+              </span>
+              <button
+                onClick={() => saveProjectPatch({ scenes: activeProject.scenes }, 'Saved timeline trim & reorder changes.')}
+                className="px-3.5 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
+              >
+                Save Timeline Snapshot
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {activeProject.scenes.map((sc, idx) => (
+              <div
+                key={sc.id}
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
+              >
+                <div className="md:col-span-4 space-y-0.5">
+                  <div className="font-semibold">
+                    Track {idx + 1}: {sc.title}
+                  </div>
+                  <div className="text-slate-500 truncate">
+                    {sc.location} · {sc.action} · SFX: {sc.sfx}
+                  </div>
+                </div>
+                <div className="md:col-span-3 flex items-center gap-2">
+                  <span className="text-slate-500">Duration (s):</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={45}
+                    value={sc.durationSec}
+                    onChange={(e) => {
+                      const val = Math.max(2, Math.min(45, Number(e.target.value) || 4));
+                      const next = activeProject.scenes.map((item, i) =>
+                        i === idx ? { ...item, durationSec: val } : item
+                      );
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    className="w-16 px-2 py-1 rounded border border-slate-700 bg-transparent font-mono tabular-nums"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <select
+                    value={sc.transition}
+                    onChange={(e) => {
+                      const next = activeProject.scenes.map((item, i) =>
+                        i === idx ? { ...item, transition: e.target.value as StudioScene['transition'] } : item
+                      );
+                      setActiveProject({ ...activeProject, scenes: next });
+                    }}
+                    className="w-full px-2.5 py-1 rounded border border-slate-700 bg-transparent"
+                  >
+                    <option value="crossfade">Transition: Crossfade</option>
+                    <option value="cut">Transition: Hard Cut</option>
+                    <option value="wipe">Transition: Directional Wipe</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2 flex justify-end gap-1">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => {
+                      if (idx === 0) return;
+                      const copy = [...activeProject.scenes];
+                      [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                      const reindexed = copy.map((item, i) => ({ ...item, index: i + 1 }));
+                      setActiveProject({ ...activeProject, scenes: reindexed });
+                    }}
+                    className="p-1.5 rounded border border-slate-700 disabled:opacity-40"
+                    title="Move scene earlier"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === activeProject.scenes.length - 1}
+                    onClick={() => {
+                      if (idx === activeProject.scenes.length - 1) return;
+                      const copy = [...activeProject.scenes];
+                      [copy[idx], copy[idx + 1]] = [copy[idx + 1], copy[idx]];
+                      const reindexed = copy.map((item, i) => ({ ...item, index: i + 1 }));
+                      setActiveProject({ ...activeProject, scenes: reindexed });
+                    }}
+                    className="p-1.5 rounded border border-slate-700 disabled:opacity-40"
+                    title="Move scene later"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: PRODUCTION QUALITY CONTROL */}
+      {studioTab === 'qc' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold">Production Quality Control Gate</h3>
+                <p className="text-slate-500">
+                  Verifies continuity, character rig readiness, storyboard approval, and asset commercial licenses before distribution.
+                </p>
+              </div>
+              <button
+                onClick={handleRunContinuity}
+                disabled={checkingContinuity}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg ws-accent-bg text-slate-950 font-semibold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingContinuity ? 'animate-spin' : ''}`} /> Re-Run QC Audit
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {[
+                {
+                  label: 'Storyboard Director Approval',
+                  ok: activeProject.storyboardApproved,
+                  note: activeProject.storyboardApproved ? 'Approved' : 'Pending approval in Storyboard & Director',
+                },
+                {
+                  label: 'Story & Scene Continuity Validation',
+                  ok: activeProject.continuityVerified,
+                  note: activeProject.continuityVerified
+                    ? 'Zero continuity issues'
+                    : `${activeProject.continuityIssues.length} continuity note(s) detected`,
+                },
+                {
+                  label: 'Assigned Character Rigs Readiness (>=70%)',
+                  ok: activeProject.characterIds.every((cid) => {
+                    const rig = characters.find((c) => c.id === cid);
+                    return rig && rig.readiness.overallPct >= 70;
+                  }),
+                  note: `${activeProject.characterIds.length} character rig(s) linked`,
+                },
+                {
+                  label: 'Commercial Asset Licenses & Quarantine Check',
+                  ok: !activeProject.assetIds.some((aid) => assets.find((a) => a.id === aid)?.quarantined),
+                  note: `${activeProject.assetIds.length} verified asset(s) attached`,
+                },
+                {
+                  label: 'Final MP4 Export Artifact',
+                  ok: Boolean(activeProject.outputVideoUrl),
+                  note: activeProject.outputVideoUrl ? 'MP4 rendered and ready' : 'Not yet exported',
+                },
+              ].map((gate) => (
+                <div
+                  key={gate.label}
+                  className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-semibold">{gate.label}</div>
+                    <div className="text-slate-500 mt-0.5">{gate.note}</div>
+                  </div>
+                  <span className={`font-medium ${gate.ok ? 'text-emerald-500' : 'text-amber-400'}`}>
+                    {gate.ok ? 'Passed' : 'Action Needed'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-3 h-fit">
+            <h4 className="text-sm font-semibold">Continuity &amp; Licensing Findings</h4>
+            {activeProject.continuityIssues.length === 0 ? (
+              <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400">
+                All automated QC checks passed cleanly.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {activeProject.continuityIssues.map((issue, i) => (
+                  <div key={i} className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300">
+                    {issue}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-slate-500">
+              Attached asset credits tracked: <span className="font-mono">{creditsReport.length || activeProject.assetCredits.length}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
