@@ -66,6 +66,24 @@ describe('Security, Path Safety, SVG Sanitizer, and Vault Tests', () => {
     expect(raw).not.toContain('sk-or-v1-supersecret-123456789');
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it('persists secrets across vault instances and removes secrets set to blank', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-vault-reopen-'));
+    try {
+      const vault = new SecretVault(dir);
+      vault.setSecret('openrouter', 'sk-or-v1-persisted-secret');
+
+      const reopenedVault = new SecretVault(dir);
+      expect(reopenedVault.getSecret('openrouter')).toBe('sk-or-v1-persisted-secret');
+      expect(reopenedVault.hasSecret('openrouter')).toBe(true);
+
+      reopenedVault.setSecret('openrouter', '  ');
+      expect(reopenedVault.getSecret('openrouter')).toBeNull();
+      expect(reopenedVault.hasSecret('openrouter')).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Backend API, SQLite Persistence, Video Studio, and Release Packaging', () => {
