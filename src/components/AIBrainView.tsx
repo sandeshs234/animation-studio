@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Brain, CheckCircle2, KeyRound, Plug, Plus, RefreshCw, Shield, Trash2, WifiOff } from 'lucide-react';
+import { BookOpen, Brain, CheckCircle2, ExternalLink, KeyRound, Plug, Plus, RefreshCw, Search, Shield, Sparkles, Trash2, WifiOff } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { AIProvider, BrainMemoryItem, TaskRoutingRule } from '../types/workstation';
+import { AIProvider, BrainGenerateResult, BrainMemoryItem, ResearchDossier, TaskRoutingRule } from '../types/workstation';
 
 interface AIBrainViewProps {
   providers: AIProvider[];
@@ -35,6 +35,15 @@ export const AIBrainView: React.FC<AIBrainViewProps> = ({
   const [memTitle, setMemTitle] = useState('');
   const [memContent, setMemContent] = useState('');
   const [newMemScope, setNewMemScope] = useState<BrainMemoryItem['scope']>('project');
+  const [researchQuery, setResearchQuery] = useState('Nepal Himalayan village architecture danphe');
+  const [researching, setResearching] = useState(false);
+  const [researchDossier, setResearchDossier] = useState<ResearchDossier | null>(null);
+  const [savedFindingId, setSavedFindingId] = useState<string | null>(null);
+  const [labRole, setLabRole] = useState<TaskRoutingRule['taskRole']>('story_writing');
+  const [labPrompt, setLabPrompt] = useState('Write a 3-scene cheerful Nepali children cartoon moral beat about sharing water in a Himalayan village.');
+  const [labRunning, setLabRunning] = useState(false);
+  const [labResult, setLabResult] = useState<BrainGenerateResult | null>(null);
+  const [labError, setLabError] = useState<string | null>(null);
 
   const handleSave = async (p: AIProvider) => {
     const patch: Partial<AIProvider> & { apiKey?: string } = {
@@ -368,6 +377,217 @@ export const AIBrainView: React.FC<AIBrainViewProps> = ({
               </div>
             ))}
         </div>
+      </section>
+
+      {/* Story & Cultural Research Dossier */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold flex items-center gap-2">
+              <BookOpen className="w-4 h-4 ws-accent-text" /> Cultural, Character &amp; Story Research Engine
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {offlineMode
+                ? 'Offline Mode active: searching built-in Himalayan cultural, wildlife, and storycraft dossiers.'
+                : 'Queries live Wikipedia & curated cultural references, extracting visual cues & Nepali dialogue starters.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {['Nepali village life', 'Danphe bird', 'Dhaka topi', 'Fox fables'].map((topic) => (
+              <button
+                key={topic}
+                type="button"
+                onClick={async () => {
+                  setResearchQuery(topic);
+                  setResearching(true);
+                  try {
+                    const res = await apiRequest<ResearchDossier>('/api/research/query', {
+                      method: 'POST',
+                      body: JSON.stringify({ query: topic }),
+                    });
+                    setResearchDossier(res);
+                  } finally {
+                    setResearching(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:border-cyan-500/60"
+              >
+                {topic}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setResearching(true);
+            try {
+              const res = await apiRequest<ResearchDossier>('/api/research/query', {
+                method: 'POST',
+                body: JSON.stringify({ query: researchQuery }),
+              });
+              setResearchDossier(res);
+            } finally {
+              setResearching(false);
+            }
+          }}
+          className="flex flex-wrap gap-2 text-xs"
+        >
+          <input
+            value={researchQuery}
+            onChange={(e) => setResearchQuery(e.target.value)}
+            placeholder="Research Nepali folklore, village costumes, mountain animals, lighting..."
+            className="flex-1 min-w-[240px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+          />
+          <button
+            type="submit"
+            disabled={researching}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg ws-accent-bg text-slate-950 font-semibold whitespace-nowrap"
+          >
+            <Search className="w-3.5 h-3.5" />
+            {researching ? 'Researching...' : 'Run Research'}
+          </button>
+        </form>
+
+        {researchDossier && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            {researchDossier.findings.map((f) => (
+              <div key={f.id} className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-sm">{f.title}</div>
+                    <div className="text-[11px] text-slate-500">{f.sourceName} · {f.liveVerified ? 'Live Web Verified' : 'Offline Reference'}</div>
+                  </div>
+                  <a href={f.sourceUrl} target="_blank" rel="noreferrer" className="text-cyan-400 hover:underline inline-flex items-center gap-1 shrink-0">
+                    Source <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <p className="text-slate-300 leading-relaxed">{f.summary}</p>
+                <div className="text-[11px] text-slate-400">
+                  <span className="text-slate-500">Visual Cues:</span> {f.visualCues.join(' · ')}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiRequest('/api/brain/memory', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        scope: f.category === 'character' ? 'character' : 'continuity',
+                        title: `Research: ${f.title}`,
+                        content: `${f.summary} Visual cues: ${f.visualCues.join(', ')}.`,
+                      }),
+                    });
+                    setSavedFindingId(f.id);
+                    await onRefresh?.();
+                  }}
+                  className="px-3 py-1 rounded border border-cyan-500/40 text-cyan-400 font-medium"
+                >
+                  {savedFindingId === f.id ? 'Saved to Brain Memory' : 'Save Finding to Brain Memory'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      {/* Interactive AI Brain Prompt & Story Lab */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 ws-accent-text" /> AI Brain Interactive Prompt &amp; Routing Lab
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Test live routed Ollama / OpenRouter execution or built-in offline reasoning with your active Scoped Brain Memory locks applied automatically.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {[
+              { label: 'Story Beat', role: 'story_writing' as const, prompt: 'Outline a warm bilingual cartoon opening set at a Nepali stone tap with Muna and Bhalu Dai.' },
+              { label: 'Character Lock', role: 'character_prompt' as const, prompt: 'Create visual identity & viseme rules for a cheerful mountain bird guide.' },
+              { label: 'QC Check', role: 'quality_check' as const, prompt: 'List continuity and child-safety checks before rendering an episode.' },
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setLabRole(p.role);
+                  setLabPrompt(p.prompt);
+                }}
+                className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:border-cyan-500/60"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setLabRunning(true);
+            setLabError(null);
+            try {
+              const res = await apiRequest<BrainGenerateResult>('/api/brain/generate', {
+                method: 'POST',
+                body: JSON.stringify({ taskRole: labRole, prompt: labPrompt }),
+              });
+              setLabResult(res);
+            } catch (err) {
+              setLabError(err instanceof Error ? err.message : 'AI Brain execution failed');
+            } finally {
+              setLabRunning(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+            <select
+              value={labRole}
+              onChange={(e) => setLabRole(e.target.value as TaskRoutingRule['taskRole'])}
+              className="md:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+            >
+              {routingRules.map((r) => (
+                <option key={r.taskRole} value={r.taskRole}>{r.label}</option>
+              ))}
+            </select>
+            <input
+              required
+              value={labPrompt}
+              onChange={(e) => setLabPrompt(e.target.value)}
+              placeholder="Enter prompt to route through AI Brain..."
+              className="md:col-span-7 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+            />
+            <button
+              type="submit"
+              disabled={labRunning}
+              className="md:col-span-2 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg font-semibold ws-accent-bg text-slate-950 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {labRunning ? 'Running...' : 'Run Prompt'}
+            </button>
+          </div>
+        </form>
+
+        {labError && (
+          <div className="p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-400">
+            {labError}
+          </div>
+        )}
+
+        {labResult && (
+          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+              <span className="text-emerald-500 font-semibold">
+                {labResult.providerName} · {labResult.modelUsed}
+              </span>
+              <span className="text-slate-500">
+                {labResult.liveLlmUsed ? 'Live LLM' : 'Offline Brain'} · {labResult.memoryRulesApplied} memory rule(s) · {labResult.latencyMs}ms
+              </span>
+            </div>
+            <pre className="whitespace-pre-wrap font-sans text-slate-200 leading-relaxed">{labResult.output}</pre>
+          </div>
+        )}
       </section>
     </div>
   );

@@ -16,12 +16,14 @@ import {
   AppCatalogItem,
   AuditLogEntry,
   BackupRecord,
+  BackupRestoreResult,
   DensityMode,
   HardwareTelemetry,
   IntegrationItem,
   ReleaseArtifact,
   RuntimeItem,
   ThemeMode,
+  UpdateCheckReport,
   VersionHistoryEntry,
   WorkstationSettings,
 } from '../types/workstation';
@@ -204,33 +206,100 @@ export const UpdatesRollbackView: React.FC<{
   history: VersionHistoryEntry[];
   onRepair: (id: string) => Promise<void>;
   onRollback: (id: string) => Promise<void>;
-}> = ({ apps, history, onRepair, onRollback }) => {
+  onUpdate?: (id: string) => Promise<void>;
+  onCheckUpdates?: () => Promise<UpdateCheckReport>;
+}> = ({ apps, history, onRepair, onRollback, onUpdate, onCheckUpdates }) => {
   const installed = apps.filter((a) => a.installedVersion);
+  const [checking, setChecking] = useState(false);
+  const [checkReport, setCheckReport] = useState<UpdateCheckReport | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const handleCheck = async () => {
+    if (!onCheckUpdates) return;
+    setChecking(true);
+    try {
+      const report = await onCheckUpdates();
+      setCheckReport(report);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
-          Installed Component Versions &amp; Rollback Controls
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold">Installed Component Versions &amp; Rollback Controls</span>
+          {onCheckUpdates && (
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void handleCheck()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+              {checking ? 'Checking...' : 'Check Updates & Compatibility'}
+            </button>
+          )}
         </div>
+
+        {checkReport && (
+          <div className="px-5 py-3 bg-slate-50 dark:bg-[#111317] border-b border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Checked {checkReport.items.length} component(s) on Workstation v{checkReport.workstationVersion}:{' '}
+              <strong className="text-emerald-500">{checkReport.compatibleCount} compatible</strong> ·{' '}
+              <strong className="text-cyan-400">{checkReport.updatesAvailableCount} update(s) available</strong>
+            </span>
+            <span className="font-mono text-slate-500">{formatShortTime(checkReport.checkedAt)}</span>
+          </div>
+        )}
+
         <div className="divide-y divide-slate-200 dark:divide-slate-800">
-          {installed.map((a) => (
-            <div key={a.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
-              <div>
-                <div className="text-sm font-medium">{a.name}</div>
-                <div className="text-slate-500 font-mono">
-                  Installed: v{a.installedVersion} · Latest: v{a.latestVersion} · Health: {a.healthStatus}
+          {installed.length === 0 ? (
+            <div className="p-6 text-xs text-slate-500 text-center">No isolated applications installed yet.</div>
+          ) : (
+            installed.map((a) => {
+              const hasUpdate = a.installedVersion !== a.latestVersion || a.status === 'update_available';
+              return (
+                <div key={a.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="text-sm font-medium">{a.name}</div>
+                    <div className="text-slate-500 font-mono">
+                      Installed: v{a.installedVersion} · Latest: v{a.latestVersion} · Health: {a.healthStatus}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {onUpdate && (
+                      <button
+                        disabled={busyId === a.id}
+                        onClick={async () => {
+                          setBusyId(a.id);
+                          try {
+                            await onUpdate(a.id);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-medium ${
+                          hasUpdate
+                            ? 'ws-accent-bg text-slate-950 font-semibold'
+                            : 'border border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        <Download className="w-3.5 h-3.5" /> {hasUpdate ? `Update to v${a.latestVersion}` : 'Reinstall Latest'}
+                      </button>
+                    )}
+                    <button onClick={() => void onRepair(a.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700">
+                      <Wrench className="w-3.5 h-3.5" /> Repair
+                    </button>
+                    <button onClick={() => void onRollback(a.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700">
+                      <RotateCcw className="w-3.5 h-3.5" /> Rollback
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="flex gap-2">
-                <button onClick={() => onRepair(a.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700">
-                  <Wrench className="w-3.5 h-3.5" /> Repair
-                </button>
-                <button onClick={() => onRollback(a.id)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700">
-                  <RotateCcw className="w-3.5 h-3.5" /> Rollback
-                </button>
-              </div>
-            </div>
-          ))}
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -256,12 +325,13 @@ export const UpdatesRollbackView: React.FC<{
 export const BackupRestoreView: React.FC<{
   backups: BackupRecord[];
   onCreateBackup: (opts: { includeSettings: boolean; includeProjects: boolean; includeRigs: boolean }) => Promise<void>;
-  onRestoreBackup: (id: string) => Promise<void>;
+  onRestoreBackup: (id: string) => Promise<BackupRestoreResult | void>;
 }> = ({ backups, onCreateBackup, onRestoreBackup }) => {
   const [incSettings, setIncSettings] = useState(true);
   const [incProjects, setIncProjects] = useState(true);
   const [incRigs, setIncRigs] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   return (
     <div className="space-y-5">
@@ -269,7 +339,7 @@ export const BackupRestoreView: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold">Backup &amp; Restore Centre</h2>
-            <p className="text-xs text-slate-500">Creates SHA256-verified ZIP snapshots excluding API keys and secrets.</p>
+            <p className="text-xs text-slate-500">Creates SHA256-verified ZIP snapshots excluding API keys and secrets, and creates an automatic pre-restore checkpoint before restoring.</p>
           </div>
           <button
             onClick={async () => {
@@ -286,7 +356,7 @@ export const BackupRestoreView: React.FC<{
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={incProjects} onChange={(e) => setIncProjects(e.target.checked)} className="accent-cyan-500" /> Cartoon Projects</label>
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={incRigs} onChange={(e) => setIncRigs(e.target.checked)} className="accent-cyan-500" /> Character Rigs</label>
         </div>
-        {msg && <div className="text-xs text-emerald-500">{msg}</div>}
+        {msg && <div className="p-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-400">{msg}</div>}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] divide-y divide-slate-200 dark:divide-slate-800">
@@ -304,13 +374,25 @@ export const BackupRestoreView: React.FC<{
               <div className="flex gap-2">
                 <a href={`/api/backups/download/${b.filename}`} className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700">Download ZIP</a>
                 <button
+                  disabled={restoringId === b.id}
                   onClick={async () => {
-                    await onRestoreBackup(b.id);
-                    setMsg(`Verified SHA256 and restored ${b.filename}.`);
+                    setRestoringId(b.id);
+                    try {
+                      const res = await onRestoreBackup(b.id);
+                      if (res && res.restoredCounts) {
+                        setMsg(
+                          `Restored ${b.filename}: ${res.restoredCounts.projects} project(s), ${res.restoredCounts.characters} character(s), ${res.restoredCounts.workflows} workflow(s). Safety checkpoint saved as ${res.safetyBackupFilename || 'checkpoint.zip'}.`
+                        );
+                      } else {
+                        setMsg(`Verified SHA256 and restored ${b.filename}.`);
+                      }
+                    } finally {
+                      setRestoringId(null);
+                    }
                   }}
                   className="px-3 py-1.5 rounded font-semibold ws-accent-bg text-slate-950"
                 >
-                  Verify &amp; Restore
+                  {restoringId === b.id ? 'Restoring...' : 'Verify & Restore'}
                 </button>
               </div>
             </div>

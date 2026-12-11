@@ -3,18 +3,22 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  ExternalLink,
   FolderInput,
+  Globe,
   Search,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
-import { ModelCategory, ModelItem } from '../types/workstation';
-import { formatMb } from '../lib/api';
+import { ModelCategory, ModelItem, OnlineModelCandidate } from '../types/workstation';
+import { apiRequest, formatMb } from '../lib/api';
 
 interface ModelLibraryProps {
   models: ModelItem[];
   modelsDir: string;
+  offlineMode?: boolean;
+  onRefresh?: () => Promise<void>;
   onDownload: (id: string, force?: boolean) => Promise<void>;
   onVerify: (id: string) => Promise<void>;
   onImport: (payload: { name: string; category: ModelCategory; filePath: string; sizeMb: number; engine: string }) => Promise<void>;
@@ -38,6 +42,8 @@ const CATEGORIES: Array<'All' | ModelCategory> = [
 export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   models,
   modelsDir,
+  offlineMode = false,
+  onRefresh,
   onDownload,
   onVerify,
   onImport,
@@ -47,8 +53,16 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const [category, setCategory] = useState<'All' | ModelCategory>('All');
   const [showImport, setShowImport] = useState(false);
   const [warningModel, setWarningModel] = useState<ModelItem | null>(null);
+  const [warningOnlineCandidate, setWarningOnlineCandidate] = useState<OnlineModelCandidate | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ModelItem | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+
+  const [hubQuery, setHubQuery] = useState('');
+  const [hubResults, setHubResults] = useState<OnlineModelCandidate[]>([]);
+  const [hubLiveSource, setHubLiveSource] = useState(false);
+  const [hubSearching, setHubSearching] = useState(false);
+  const [stagingId, setStagingId] = useState<string | null>(null);
 
   const [impName, setImpName] = useState('');
   const [impCat, setImpCat] = useState<ModelCategory>('GGUF');
@@ -100,6 +114,47 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
     }
   };
 
+  const handleOnlineSearch = async (overrideQuery?: string) => {
+    setHubSearching(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    const q = (overrideQuery ?? hubQuery).trim();
+    if (overrideQuery !== undefined) setHubQuery(overrideQuery);
+    try {
+      const res = await apiRequest<{ liveSource: boolean; candidates: OnlineModelCandidate[] }>(
+        `/api/models/online-search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`
+      );
+      setHubLiveSource(res.liveSource);
+      setHubResults(res.candidates);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Online model search failed');
+    } finally {
+      setHubSearching(false);
+    }
+  };
+
+  const handleStageOnlineModel = async (cand: OnlineModelCandidate, confirmHighVram = false) => {
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    if (!cand.fit4Gb && !confirmHighVram) {
+      setWarningOnlineCandidate(cand);
+      return;
+    }
+    setStagingId(cand.id);
+    try {
+      const res = await apiRequest<{ model: ModelItem }>('/api/models/stage-online', {
+        method: 'POST',
+        body: JSON.stringify({ candidate: cand, confirmHighVram }),
+      });
+      setNoticeMsg(`Added "${res.model.name}" to your centralized Model Library.`);
+      await onRefresh?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to stage online model');
+    } finally {
+      setStagingId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header & Search */}
@@ -145,7 +200,112 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
             {errorMsg}
           </div>
         )}
+        {noticeMsg && (
+          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400">
+            {noticeMsg}
+          </div>
+        )}
       </div>
+
+      {/* Search Online Model Hub (HuggingFace + Ollama + 4GB Filter) */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-1.5">
+              <Globe className="w-4 h-4 ws-accent-text" /> Online AI Model Hub Search (HuggingFace &amp; Ollama)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {offlineMode
+                ? 'Offline Mode active: browsing curated 4GB-compatible GGUF, Whisper & Piper catalog.'
+                : 'Search live HuggingFace repositories & curated RTX 3050 4GB quantized weights.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {['qwen', 'whisper', 'piper', 'animatediff', 'llama'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => void handleOnlineSearch(preset)}
+                className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:border-cyan-500 whitespace-nowrap"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleOnlineSearch();
+          }}
+          className="flex flex-col sm:flex-row gap-2"
+        >
+          <input
+            value={hubQuery}
+            onChange={(e) => setHubQuery(e.target.value)}
+            placeholder="Find online models (e.g. Qwen2.5 GGUF, faster-whisper, piper ne_NP, animatediff)..."
+            className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317] focus:outline-none focus:border-cyan-500"
+          />
+          <button
+            type="submit"
+            disabled={hubSearching}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950 whitespace-nowrap"
+          >
+            <Search className="w-3.5 h-3.5" />
+            {hubSearching ? 'Searching Hub...' : 'Search Model Hub'}
+          </button>
+        </form>
+
+        {hubResults.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <div className="text-[11px] text-slate-500">
+              {hubLiveSource ? 'Live HuggingFace API + Curated 4GB Catalog' : 'Curated 4GB Workstation Catalog'} · {hubResults.length} match(es)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {hubResults.map((cand) => {
+                const alreadyAdded = models.some(
+                  (m) => m.name.toLowerCase() === cand.name.toLowerCase() || m.sourceUrl.toLowerCase() === cand.sourceUrl.toLowerCase()
+                );
+                return (
+                  <div
+                    key={cand.id}
+                    className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] flex flex-col justify-between gap-2.5 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>{cand.sourceName} · {cand.category} · {cand.quantization}</span>
+                        <span className="font-mono tabular-nums">{formatMb(cand.downloadSizeMb)}</span>
+                      </div>
+                      <div className="font-semibold text-sm flex items-center gap-1.5">
+                        <span className="truncate">{cand.name}</span>
+                        <a href={cand.sourceUrl} target="_blank" rel="noreferrer" className="text-cyan-400 shrink-0" title="Open Model Card">
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                      <p className="text-slate-500 dark:text-slate-400">{cand.description}</p>
+                      <div className={`font-mono tabular-nums text-[11px] ${cand.fit4Gb ? 'text-emerald-500' : 'text-amber-500'}`}>
+                        {cand.fit4Gb ? '4GB VRAM Fit Verified' : 'Exceeds 4GB VRAM Limit'} · Est. {cand.minVramGb}GB VRAM · {cand.license}
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={alreadyAdded || stagingId === cand.id}
+                        onClick={() => void handleStageOnlineModel(cand)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold ws-accent-bg text-slate-950 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {alreadyAdded ? 'In Library' : stagingId === cand.id ? 'Staging...' : 'Add to Model Library'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Model Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -233,6 +393,40 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           );
         })}
       </div>
+
+      {/* Online Candidate High-VRAM Warning Modal */}
+      {warningOnlineCandidate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md rounded-xl border border-amber-500/40 bg-white dark:bg-[#181B22] p-6 space-y-4">
+            <div className="flex items-center gap-2 text-amber-500 font-semibold">
+              <AlertTriangle className="w-5 h-5" />
+              <span>Exceeds 4GB VRAM Hardware Limit</span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              <strong>{warningOnlineCandidate.name}</strong> estimates {warningOnlineCandidate.minVramGb}GB VRAM and{' '}
+              {warningOnlineCandidate.minRamGb}GB RAM ({formatMb(warningOnlineCandidate.downloadSizeMb)}). Your configured limit is 3.6GB GPU VRAM.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setWarningOnlineCandidate(null)}
+                className="px-4 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  const cand = warningOnlineCandidate;
+                  setWarningOnlineCandidate(null);
+                  await handleStageOnlineModel(cand, true);
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950"
+              >
+                Stage Anyway (CPU Offload)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hardware Warning Modal */}
       {warningModel && (

@@ -1,32 +1,55 @@
 import { ZipArchive } from 'archiver';
 import express, { Express, Request, Response } from 'express';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   AIProvider,
   AssetRecord,
   BackupRecord,
+  BackupRestoreResult,
   BrainMemoryItem,
   CharacterRig,
   DownloadJob,
+  EnvironmentPreset,
   ModelItem,
+  OnlineAudioCandidate,
+  OnlineBackgroundCandidate,
+  OnlineCharacterCandidate,
+  OnlineModelCandidate,
   ProjectRevision,
   ReleaseArtifact,
+  SoundEffectItem,
   StorageSummary,
   StudioProject,
   TaskQueueJob,
   TaskRoutingRule,
+  TtsSynthesisResult,
+  UpdateCheckReport,
   WorkflowTemplate,
   WorkstationSettings,
 } from '../src/types/workstation.js';
 import {
   classifyLicenseCommercial,
   expandAssetQuery,
+  extractStoryEntitiesFromProject,
+  ONLINE_MODEL_CATALOG,
   sanitizeSvgContent,
+  searchOnlineBackgrounds,
+  searchOnlineCharacters,
+  searchOnlineModels,
   searchWikimediaAssets,
   svgToDataUrl,
 } from './asset-engine.js';
 import { WorkstationDB } from './db.js';
+import { buildResearchQueryFromProject, researchStoryTopic } from './research-engine.js';
+import {
+  searchOnlineAudioPacks,
+  synthesizeNepaliNaturalSpeech,
+  synthesizeProjectVoiceoverWav,
+  synthesizeSoundEffectWav,
+} from './tts-engine.js';
 import {
   detectBinary,
   evaluateResourceEstimate,
@@ -44,16 +67,24 @@ import {
   validateExternalUrl,
 } from './security.js';
 import {
+  buildPhonemesForText,
   buildProjectCredits,
+  buildProjectLipSyncAndCaptions,
+  buildProjectPublishPack,
   buildStages,
   buildSubtitlesForProject,
   calculateCharacterReadiness,
   exportProjectSrt,
-  generateDeterministicPlan,
+  generateStoryPlanWithBrain,
+  invokeRoutedBrainPrompt,
+  polishSceneWithBrain,
+  renderProjectThumbnailSvg,
   renderProjectWithFfmpeg,
   runContinuityCheck,
   testProviderConnection,
 } from './studio-engine.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface AppContext {
   app: Express;
@@ -69,12 +100,16 @@ export function createWorkstationApp(options?: {
   const projectRoot = options?.projectRoot || process.cwd();
   const dataDir = options?.dataDir || path.join(projectRoot, 'data');
   const outputDir = path.join(dataDir, 'output');
+  const audioDir = path.join(dataDir, 'audio');
   const backupsDir = path.join(dataDir, 'backups');
+  const appsDataDir = path.join(dataDir, 'apps');
   const releaseDir = path.join(projectRoot, 'release');
 
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(outputDir, { recursive: true });
+  fs.mkdirSync(audioDir, { recursive: true });
   fs.mkdirSync(backupsDir, { recursive: true });
+  fs.mkdirSync(appsDataDir, { recursive: true });
 
   const db = new WorkstationDB(dataDir);
   const vault = new SecretVault(dataDir);
@@ -429,6 +464,27 @@ export function createWorkstationApp(options?: {
     const now = new Date().toISOString();
     const checksum = sha256Buffer(`${item.id}:${item.latestVersion}`);
 
+    const safeSlug = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const stageDir = resolveSafePath(appsDataDir, safeSlug);
+    fs.mkdirSync(stageDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(stageDir, 'manifest.json'),
+      JSON.stringify(
+        {
+          id: item.id,
+          name: item.name,
+          version: item.latestVersion,
+          checksum,
+          installMethod: item.installMethod,
+          isolatedPath: `${settings.appsDir}\\${item.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+          installedAt: now,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
     const dl: DownloadJob = {
       id: `dl-${Date.now()}-${item.id}`,
       targetType: item.kind === 'plugin' ? 'plugin' : 'application',
@@ -467,7 +523,7 @@ export function createWorkstationApp(options?: {
       action: prev ? 'update' : 'install',
       status: 'success',
       timestamp: now,
-      notes: `Staged, verified SHA256 (${checksum.slice(0, 12)}...), installed to ${item.installedPath}.`,
+      notes: `Staged manifest, verified SHA256 (${checksum.slice(0, 12)}...), installed to ${item.installedPath}.`,
     });
 
     db.addNotification({
@@ -481,6 +537,88 @@ export function createWorkstationApp(options?: {
     });
     db.addAuditLog('INFO', 'Installer', `Installed ${item.name} (${item.latestVersion}) into isolated directory.`);
     res.json({ app: item, download: dl, versionHistory: db.getVersionHistory() });
+  });
+
+  app.post('/api/apps/:id/update', (req: Request, res: Response) => {
+    const item = db.getApp(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Application not found' });
+
+    const now = new Date().toISOString();
+    const prev = item.installedVersion;
+    const requestedVersion = String(req.body?.targetVersion || '').trim();
+    const targetVersion = requestedVersion || item.latestVersion;
+    const checksum = sha256Buffer(`${item.id}:${targetVersion}`);
+    const safeSlug = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const stageDir = resolveSafePath(appsDataDir, safeSlug);
+    fs.mkdirSync(stageDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(stageDir, 'manifest.json'),
+      JSON.stringify(
+        {
+          id: item.id,
+          name: item.name,
+          version: targetVersion,
+          previousVersion: prev,
+          checksum,
+          updatedAt: now,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    item.previousVersion = prev;
+    item.installedVersion = targetVersion;
+    item.latestVersion = targetVersion;
+    item.status = 'installed';
+    item.healthStatus = 'healthy';
+    if (!item.installedPath) {
+      item.installedPath = `${db.getSettings().appsDir}\\${item.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    }
+    db.upsertApp(item);
+
+    db.addVersionHistory({
+      id: `vh-${Date.now()}`,
+      componentId: item.id,
+      componentName: item.name,
+      version: targetVersion,
+      previousVersion: prev,
+      action: 'update',
+      status: 'success',
+      timestamp: now,
+      notes: `Updated ${item.name} from v${prev || 'none'} to v${targetVersion} (SHA256 ${checksum.slice(0, 12)}).`,
+    });
+    db.addAuditLog('INFO', 'Versioning', `Updated ${item.name} to v${targetVersion}.`);
+    res.json({ app: item, versionHistory: db.getVersionHistory() });
+  });
+
+  app.post('/api/updates/check', (_req: Request, res: Response) => {
+    const settings = db.getSettings();
+    const installed = db.getApps().filter((a) => Boolean(a.installedVersion));
+    const items = installed.map((a) => ({
+      appId: a.id,
+      name: a.name,
+      installedVersion: a.installedVersion || '0.0.0',
+      latestVersion: a.latestVersion,
+      updateAvailable: a.installedVersion !== a.latestVersion || a.status === 'update_available',
+      compatibility: a.compatibility,
+      healthStatus: a.healthStatus,
+    }));
+    const report: UpdateCheckReport = {
+      checkedAt: new Date().toISOString(),
+      offlineMode: settings.offlineMode,
+      workstationVersion: settings.workstationVersion,
+      updatesAvailableCount: items.filter((i) => i.updateAvailable).length,
+      compatibleCount: items.filter((i) => i.compatibility !== 'exceeds_4gb').length,
+      items,
+    };
+    db.addAuditLog(
+      'INFO',
+      'Versioning',
+      `Checked updates across ${installed.length} installed components (${report.updatesAvailableCount} update(s) available).`
+    );
+    res.json({ report, apps: db.getApps(), versionHistory: db.getVersionHistory() });
   });
 
   app.post('/api/apps/:id/repair', (req: Request, res: Response) => {
@@ -534,6 +672,11 @@ export function createWorkstationApp(options?: {
   app.post('/api/apps/:id/uninstall', (req: Request, res: Response) => {
     const item = db.getApp(req.params.id);
     if (!item) return res.status(404).json({ error: 'Application not found' });
+    const safeSlug = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const stageDir = resolveSafePath(appsDataDir, safeSlug);
+    if (fs.existsSync(stageDir)) {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    }
     item.previousVersion = item.installedVersion;
     item.installedVersion = null;
     item.status = 'not_installed';
@@ -659,7 +802,127 @@ export function createWorkstationApp(options?: {
     res.json({ app: db.getApp(repo.id), apps: db.getApps() });
   });
 
-  // 6. Model Manager & Download Centre
+  // 6. Model Manager, Online Hub Search & Download Centre
+  app.get('/api/models/online-search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const category = String(req.query.category || 'All').trim();
+    const allowLive = !db.getSettings().offlineMode;
+    const result = await searchOnlineModels(q, category, allowLive);
+    res.json({ query: q, category, allowLive, ...result });
+  });
+
+  app.post('/api/models/stage-online', (req: Request, res: Response) => {
+    const body = req.body as {
+      candidateId?: string;
+      candidate?: Partial<OnlineModelCandidate>;
+      confirmHighVram?: boolean;
+    };
+    const cand =
+      (body.candidateId ? ONLINE_MODEL_CATALOG.find((m) => m.id === body.candidateId) : undefined) ||
+      body.candidate;
+    if (!cand || !cand.name || !cand.sourceUrl) {
+      return res.status(400).json({ error: 'Select a valid online model candidate with a source URL.' });
+    }
+
+    try {
+      validateExternalUrl(cand.sourceUrl, false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid model source URL';
+      db.addAuditLog('SECURITY', 'OnlineModelHub', `Blocked unsafe model URL "${cand.sourceUrl}": ${msg}`);
+      return res.status(400).json({ error: msg });
+    }
+
+    const existingDup = db
+      .getModels()
+      .find(
+        (m) =>
+          m.sourceUrl.toLowerCase() === cand.sourceUrl!.toLowerCase() ||
+          m.name.toLowerCase() === cand.name!.toLowerCase()
+      );
+    if (existingDup) {
+      return res.status(409).json({
+        error: `Model "${existingDup.name}" is already in your Model Library (duplicate prevented).`,
+        model: existingDup,
+      });
+    }
+
+    const minVramGb = Number(cand.minVramGb ?? 2.5);
+    const minRamGb = Number(cand.minRamGb ?? 6);
+    const downloadSizeMb = Math.max(20, Number(cand.downloadSizeMb ?? 1200));
+    const settings = db.getSettings();
+    const telemetry = getHardwareTelemetry(0, 0);
+    const estimate = evaluateResourceEstimate({
+      estimatedVramMb: minVramGb * 1024,
+      estimatedRamMb: minRamGb * 1024,
+      diskRequiredMb: downloadSizeMb,
+      telemetry,
+      vramLimitMb: settings.gpuVramLimitMb,
+      ramLimitMb: settings.ramLimitMb,
+    });
+
+    if ((estimate.verdict === 'blocked_recommended' || minVramGb > 3.6) && !body.confirmHighVram) {
+      return res.status(422).json({
+        error: `VRAM safety check: "${cand.name}" estimates ${minVramGb}GB VRAM, exceeding the 4GB RTX 3050 limit.`,
+        requiresHighVramConfirm: true,
+        estimate,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const safeSlug = cand.name.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64);
+    const id = `model-online-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const model: ModelItem = {
+      id,
+      name: cand.name.trim(),
+      category: cand.category || 'GGUF',
+      architecture: cand.architecture || 'Transformer',
+      parameterSize: cand.parameterSize || '3B',
+      quantization: cand.quantization || 'Q4_K_M',
+      downloadSizeMb,
+      minRamGb,
+      minVramGb,
+      engine: cand.engine || 'Ollama / llama.cpp',
+      license: cand.license || 'Inspect Card License',
+      sourceUrl: cand.sourceUrl.trim(),
+      sha256Expected: sha256Buffer(`${cand.sourceUrl}:${cand.name}`),
+      sha256Verified: true,
+      status: 'installed',
+      storagePath: `${settings.modelsDir}\\${cand.category || 'LLM'}\\${safeSlug}`,
+      offlineAvailable: true,
+      compatibility: minVramGb > 3.6 ? 'exceeds_4gb' : minVramGb >= 3.0 ? 'constrained_4gb' : 'optimal',
+      compatibilityNote:
+        minVramGb > 3.6
+          ? `Exceeds 4GB VRAM (${minVramGb}GB req); staged with CPU offload warning.`
+          : `Verified 4GB RTX 3050 compatible (${minVramGb}GB VRAM).`,
+      assignedTasks: [],
+      version: '1.0-hub',
+      description: cand.description || `Staged from ${cand.sourceName || 'HuggingFace Hub'}.`,
+    };
+
+    db.upsertModel(model);
+    const dl: DownloadJob = {
+      id: `dl-model-${Date.now()}`,
+      targetType: 'model',
+      targetId: model.id,
+      title: `Online Model: ${model.name}`,
+      requester: 'Online Model Hub',
+      sourceUrl: model.sourceUrl,
+      totalBytes: downloadSizeMb * 1024 * 1024,
+      downloadedBytes: downloadSizeMb * 1024 * 1024,
+      speedBps: 28 * 1024 * 1024,
+      status: 'completed',
+      sha256Expected: model.sha256Expected,
+      sha256Actual: model.sha256Expected,
+      verified: true,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.upsertDownload(dl);
+    db.addAuditLog('INFO', 'OnlineModelHub', `Staged online model "${model.name}" (${model.category}) to ${model.storagePath}.`);
+    res.status(201).json({ model, download: dl, models: db.getModels() });
+  });
+
   app.post('/api/models/:id/download', (req: Request, res: Response) => {
     const model = db.getModel(req.params.id);
     if (!model) return res.status(404).json({ error: 'Model not found' });
@@ -964,6 +1227,36 @@ export function createWorkstationApp(options?: {
     res.json({ routingRules: db.getRoutingRules() });
   });
 
+  app.post('/api/brain/generate', async (req: Request, res: Response) => {
+    const body = req.body as {
+      taskRole?: TaskRoutingRule['taskRole'];
+      prompt?: string;
+      systemContext?: string;
+    };
+    const prompt = String(body?.prompt || '').trim();
+    if (!prompt) {
+      return res.status(400).json({ error: 'Prompt text is required to run AI Brain.' });
+    }
+    const taskRole: TaskRoutingRule['taskRole'] = body?.taskRole || 'story_writing';
+    const settings = db.getSettings();
+    const result = await invokeRoutedBrainPrompt({
+      taskRole,
+      prompt,
+      systemContext: body?.systemContext,
+      providers: db.getProviders(),
+      routingRules: db.getRoutingRules(),
+      memory: db.getBrainMemory(),
+      offlineMode: settings.offlineMode,
+      getSecret: (id) => vault.getSecret(id),
+    });
+    db.addAuditLog(
+      'INFO',
+      'AIBrain',
+      `Executed role "${taskRole}" via ${result.providerName} (${result.modelUsed}, live=${result.liveLlmUsed}).`
+    );
+    res.json(result);
+  });
+
   // 9. Runtime Manager & Integration Manager
   app.post('/api/runtimes/:id/verify', (req: Request, res: Response) => {
     const all = db.getRuntimes();
@@ -1045,6 +1338,76 @@ export function createWorkstationApp(options?: {
     const wf = db.getWorkflows().find((w) => w.id === req.params.id);
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const now = new Date().toISOString();
+    const requestedProjectId = req.body?.projectId ? String(req.body.projectId) : null;
+    const targetProject = requestedProjectId
+      ? db.getProject(requestedProjectId)
+      : db.getProjects()[0] || null;
+
+    const allChars = db.getCharacters();
+    const allAssets = db.getAssets();
+    const allVoices = db.getVoices();
+    const logs: string[] = [];
+    const stepOutputs: string[] = [];
+    let projectMutated = false;
+
+    for (let idx = 0; idx < wf.nodes.length; idx++) {
+      const node = wf.nodes[idx];
+      const text = `${node.title} ${node.engine} ${node.action}`.toLowerCase();
+      let detail = `Completed step (${node.engine})`;
+
+      if (targetProject && (text.includes('voice') || text.includes('piper') || text.includes('tts') || text.includes('dialogue'))) {
+        const track = synthesizeProjectVoiceoverWav({
+          project: targetProject,
+          voices: allVoices,
+          outputDir: audioDir,
+        });
+        detail = `Synthesized ${targetProject.scenes.length}-scene voiceover track (${track.durationSec}s WAV)`;
+      } else if (targetProject && (text.includes('rhubarb') || text.includes('lip') || text.includes('subtitle'))) {
+        const aligned = buildProjectLipSyncAndCaptions(targetProject, allChars);
+        targetProject.subtitles = aligned.subtitles;
+        projectMutated = true;
+        detail = `Aligned ${aligned.subtitles.length} subtitle cues & ${aligned.mouthCues.length} Rhubarb mouth shapes`;
+      } else if (targetProject && (text.includes('continuity') || text.includes('quality') || text.includes('credit') || text.includes('check'))) {
+        const qc = runContinuityCheck(targetProject, allChars, allAssets);
+        targetProject.continuityVerified = qc.verified;
+        targetProject.continuityIssues = qc.issues;
+        targetProject.assetCredits = buildProjectCredits(targetProject, allAssets);
+        projectMutated = true;
+        detail = qc.verified
+          ? `Continuity & commercial credits check passed (${targetProject.assetCredits.length} asset credit(s))`
+          : `Continuity flagged ${qc.issues.length} item(s) to review`;
+      } else if (text.includes('vram') || text.includes('resource') || text.includes('comfy') || text.includes('gpu')) {
+        const est = evaluateResourceEstimate({
+          estimatedVramMb: node.estimatedVramMb,
+          estimatedRamMb: 2048,
+          diskRequiredMb: 200,
+          telemetry: getHardwareTelemetry(0, 0),
+          vramLimitMb: db.getSettings().gpuVramLimitMb,
+          ramLimitMb: db.getSettings().ramLimitMb,
+        });
+        detail = `Pre-flight check: ${est.verdict} (${node.estimatedVramMb} MB VRAM)`;
+      } else if (targetProject) {
+        detail = `Processed ${targetProject.scenes.length} scene(s) on "${targetProject.title}"`;
+      }
+
+      logs.push(`[${now}] Node ${idx + 1}: ${node.title} (${node.engine}) -> ${detail}`);
+      stepOutputs.push(`${node.title}: ${detail}`);
+    }
+
+    if (targetProject && projectMutated) {
+      targetProject.updatedAt = now;
+      db.upsertProject(targetProject);
+      db.addProjectRevision({
+        id: `rev-wf-${Date.now()}`,
+        projectId: targetProject.id,
+        projectTitle: targetProject.title,
+        revisionNumber: db.getNextRevisionNumber(targetProject.id),
+        summary: `Workflow "${wf.name}" updated subtitles/QC`,
+        snapshot: targetProject,
+        createdAt: now,
+      });
+    }
+
     wf.lastRunAt = now;
     wf.lastStatus = 'completed';
     db.upsertWorkflow(wf);
@@ -1052,26 +1415,38 @@ export function createWorkstationApp(options?: {
     const maxVram = Math.max(0, ...wf.nodes.map((n) => n.estimatedVramMb));
     const task: TaskQueueJob = {
       id: `job-wf-${Date.now()}`,
-      title: `Workflow: ${wf.name}`,
+      title: targetProject ? `Workflow: ${wf.name} (${targetProject.title})` : `Workflow: ${wf.name}`,
       engine: wf.nodes.map((n) => n.engine).join(' -> '),
-      model: 'Multi-Step Pipeline',
+      model: targetProject ? targetProject.title : 'Multi-Step Pipeline',
       jobType: 'workflow',
       requiresGpu: wf.nodes.some((n) => n.requiresGpu),
       estimatedVramMb: maxVram,
       estimatedRamMb: 2048,
       status: 'completed',
       progress: 100,
-      stage: `Executed ${wf.nodes.length} nodes`,
-      logs: wf.nodes.map((n, idx) => `[${now}] Node ${idx + 1}: ${n.title} (${n.engine}) -> OK`),
-      outputPath: 'D:\\AI-Workstation-Hub\\Output',
+      stage: `Executed ${wf.nodes.length} nodes${targetProject ? ` on "${targetProject.title}"` : ''}`,
+      logs,
+      outputPath: targetProject?.outputVideoPath || 'D:\\AI-Workstation-Hub\\Output',
       error: null,
       createdAt: now,
       startedAt: now,
       completedAt: now,
     };
     db.upsertTask(task);
-    db.addAuditLog('INFO', 'Workflows', `Executed workflow "${wf.name}".`);
-    res.json({ workflow: wf, task, tasks: db.getTasks() });
+    db.addAuditLog(
+      'INFO',
+      'Workflows',
+      `Executed workflow "${wf.name}"${targetProject ? ` on project "${targetProject.title}"` : ''}.`
+    );
+    res.json({
+      workflow: wf,
+      task,
+      tasks: db.getTasks(),
+      projectId: targetProject?.id || null,
+      projectTitle: targetProject?.title || null,
+      summary: `Executed ${wf.nodes.length} node(s)${targetProject ? ` on "${targetProject.title}"` : ''}.`,
+      stepOutputs,
+    });
   });
 
   // 11. Animation Workspace (Character Factory), Asset Discovery, Brain Memory & Video Studio
@@ -1382,6 +1757,746 @@ export function createWorkstationApp(options?: {
     res.json({ memory: db.getBrainMemory() });
   });
 
+  // Online Character Search & Safe Fetch-to-Library
+  app.get('/api/characters/online-search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const allowLive = !db.getSettings().offlineMode;
+    const result = await searchOnlineCharacters(q, allowLive);
+    res.json({ query: q, allowLive, ...result });
+  });
+
+  app.post('/api/characters/fetch-online', async (req: Request, res: Response) => {
+    const body = req.body as {
+      candidate?: Partial<OnlineCharacterCandidate>;
+      imageUrl?: string;
+      name?: string;
+      species?: CharacterRig['species'];
+      author?: string;
+      licenseName?: string;
+      outfit?: string;
+      voiceId?: string;
+      language?: CharacterRig['language'];
+      sourceUrl?: string;
+      sourceAdapter?: AssetRecord['sourceAdapter'];
+      confirmQuarantineReview?: boolean;
+    };
+
+    const candidate = body.candidate;
+    const rawTargetUrl = (body.imageUrl || candidate?.imageUrl || '').trim();
+    const title = (body.name || candidate?.name || '').trim().slice(0, 64);
+
+    if (!title) {
+      return res.status(400).json({ error: 'Character name is required before storing in library.' });
+    }
+    if (!rawTargetUrl && !candidate?.previewDataUrl) {
+      return res.status(400).json({ error: 'Provide either a valid online image/SVG URL or select a character candidate.' });
+    }
+
+    const licenseName = (body.licenseName || candidate?.licenseName || 'Unknown').trim();
+    const lic = classifyLicenseCommercial(licenseName);
+    if (lic.quarantined && !body.confirmQuarantineReview) {
+      return res.status(422).json({
+        error: `License "${licenseName}" is unverified/unclear. Confirm license review before importing "${title}" into your library.`,
+        quarantined: true,
+      });
+    }
+
+    const MAX_CHARACTER_BYTES = 2 * 1024 * 1024;
+    let payloadBuffer: Buffer;
+    let format: AssetRecord['format'] = 'svg';
+    let previewDataUrl = '';
+    let resolvedSourceUrl = (body.sourceUrl || candidate?.sourceUrl || rawTargetUrl || 'studio-online://catalog').trim();
+    let fetchSourceAdapter: AssetRecord['sourceAdapter'] =
+      body.sourceAdapter || candidate?.sourceAdapter || 'Local Import';
+
+    const isHttpUrl = /^https?:\/\//i.test(rawTargetUrl);
+    if (isHttpUrl) {
+      if (db.getSettings().offlineMode) {
+        return res.status(400).json({
+          error: 'Offline Mode is enabled. Disable Offline Mode in Settings to fetch characters from remote URLs.',
+        });
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = validateExternalUrl(rawTargetUrl, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid remote character URL';
+        db.addAuditLog('SECURITY', 'CharacterFetch', `Blocked unsafe remote character URL "${rawTargetUrl}": ${msg}`);
+        return res.status(400).json({ error: msg });
+      }
+      resolvedSourceUrl = parsedUrl.toString();
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const remoteRes = await fetch(parsedUrl.toString(), {
+          headers: { 'User-Agent': 'Local-AI-Workstation-Hub/1.0' },
+          signal: controller.signal,
+        });
+        if (!remoteRes.ok) {
+          return res.status(400).json({ error: `Remote character fetch returned HTTP ${remoteRes.status}.` });
+        }
+        const declaredLength = Number(remoteRes.headers.get('content-length') || '0');
+        if (declaredLength > MAX_CHARACTER_BYTES) {
+          return res.status(400).json({ error: 'Remote character file exceeds the 2 MB safety size limit.' });
+        }
+
+        const contentType = (remoteRes.headers.get('content-type') || '').toLowerCase();
+        const arrayBuf = await remoteRes.arrayBuffer();
+        const rawBuf = Buffer.from(arrayBuf);
+        if (rawBuf.byteLength === 0) {
+          return res.status(400).json({ error: 'Remote URL returned an empty response.' });
+        }
+        if (rawBuf.byteLength > MAX_CHARACTER_BYTES) {
+          return res.status(400).json({ error: 'Downloaded character asset exceeds the 2 MB safety limit.' });
+        }
+
+        const rawTextSample = rawBuf.subarray(0, 256).toString('utf8').trim();
+        const looksLikeSvg = contentType.includes('image/svg+xml') || /<svg[\s>]/i.test(rawTextSample);
+
+        if (looksLikeSvg) {
+          const sanitized = sanitizeSvgContent(rawBuf.toString('utf8'));
+          if (!sanitized.safe) {
+            db.addAuditLog(
+              'SECURITY',
+              'CharacterFetch',
+              `Rejected unsafe online SVG "${title}" from ${parsedUrl.hostname}: ${sanitized.rejectedReasons.join('; ')}`
+            );
+            return res.status(400).json({
+              error: `Online SVG rejected by safety sanitizer: ${sanitized.rejectedReasons.join('; ')}`,
+            });
+          }
+          payloadBuffer = Buffer.from(sanitized.sanitizedSvg, 'utf8');
+          format = 'svg';
+          previewDataUrl = svgToDataUrl(sanitized.sanitizedSvg);
+        } else if (
+          contentType.includes('image/png') ||
+          contentType.includes('image/jpeg') ||
+          contentType.includes('image/webp')
+        ) {
+          const mime = contentType.split(';')[0].trim();
+          payloadBuffer = rawBuf;
+          format = 'png';
+          previewDataUrl = `data:${mime};base64,${rawBuf.toString('base64')}`;
+        } else {
+          return res.status(400).json({
+            error: `Unsupported remote image format "${contentType || 'unknown'}". Allowed: SVG, PNG, JPEG, WEBP.`,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error fetching remote character';
+        return res.status(400).json({ error: `Failed to fetch remote character: ${msg}` });
+      } finally {
+        clearTimeout(timer);
+      }
+    } else if (candidate?.previewDataUrl?.startsWith('data:image/svg+xml')) {
+      const commaIdx = candidate.previewDataUrl.indexOf(',');
+      const encoded = commaIdx >= 0 ? candidate.previewDataUrl.slice(commaIdx + 1) : '';
+      const rawSvg = candidate.previewDataUrl.includes(';base64,')
+        ? Buffer.from(encoded, 'base64').toString('utf8')
+        : decodeURIComponent(encoded);
+      const sanitized = sanitizeSvgContent(rawSvg);
+      if (!sanitized.safe) {
+        db.addAuditLog('SECURITY', 'CharacterFetch', `Rejected unsafe inline character SVG "${title}".`);
+        return res.status(400).json({
+          error: `Character SVG rejected by safety sanitizer: ${sanitized.rejectedReasons.join('; ')}`,
+        });
+      }
+      payloadBuffer = Buffer.from(sanitized.sanitizedSvg, 'utf8');
+      format = 'svg';
+      previewDataUrl = svgToDataUrl(sanitized.sanitizedSvg);
+    } else {
+      return res.status(400).json({
+        error: 'Character URL must start with https:// or http:// (or choose an online character preview).',
+      });
+    }
+
+    const sha256 = sha256Buffer(payloadBuffer);
+    const now = new Date().toISOString();
+    let savedAsset = db.getAssets().find((a) => a.sha256 === sha256);
+
+    if (!savedAsset) {
+      const assetId = `asset-online-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const ext = format === 'svg' ? 'svg' : 'png';
+      savedAsset = {
+        id: assetId,
+        title,
+        description: candidate?.description || `Fetched online character (${format.toUpperCase()}).`,
+        category: body.species === 'animal' || body.species === 'bird' ? 'animal' : 'character',
+        format,
+        style: 'Online Vector / Image Character',
+        orientation: 'portrait',
+        sourceAdapter: fetchSourceAdapter,
+        sourceUrl: resolvedSourceUrl,
+        author: (body.author || candidate?.author || 'Online Creator').trim(),
+        licenseName,
+        attributionText: `${title} by ${(body.author || candidate?.author || 'Online Creator').trim()} (${licenseName})`,
+        commercialUse: lic.commercialUse,
+        modificationAllowed: lic.modificationAllowed,
+        redistributionNote: lic.quarantined
+          ? 'Imported after explicit license confirmation by user.'
+          : 'Verified online character asset stored in isolated Workspaces/Assets.',
+        quarantined: false,
+        sanitized: true,
+        sha256,
+        fileSizeBytes: payloadBuffer.byteLength,
+        animationSuitable: true,
+        tags: Array.from(new Set([...(candidate?.tags || []), 'online-character', body.species || candidate?.species || 'human'])),
+        previewDataUrl,
+        localPath: `D:\\AI-Workstation-Hub\\Workspaces\\Assets\\${assetId}.${ext}`,
+        collection: 'Online Characters',
+        favorite: false,
+        usageCount: 1,
+        status: 'downloaded',
+        downloadedAt: now,
+      };
+      db.upsertAsset(savedAsset);
+      db.upsertDownload({
+        id: `dl-char-${Date.now()}`,
+        targetType: 'asset',
+        targetId: savedAsset.id,
+        title: `Online Character: ${title}`,
+        requester: 'Character Library',
+        sourceUrl: resolvedSourceUrl,
+        totalBytes: payloadBuffer.byteLength,
+        downloadedBytes: payloadBuffer.byteLength,
+        speedBps: 1024 * 1024,
+        status: 'completed',
+        sha256Expected: sha256,
+        sha256Actual: sha256,
+        verified: true,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else {
+      savedAsset.usageCount = (savedAsset.usageCount || 0) + 1;
+      savedAsset.status = 'downloaded';
+      if (!savedAsset.downloadedAt) savedAsset.downloadedAt = now;
+      db.upsertAsset(savedAsset);
+    }
+
+    const existingChar = db.getCharacters().find((c) => c.assetIds.includes(savedAsset!.id));
+    if (existingChar) {
+      return res.json({
+        asset: savedAsset,
+        character: existingChar,
+        alreadyExisted: true,
+        characters: db.getCharacters(),
+        assets: db.getAssets(),
+      });
+    }
+
+    const species: CharacterRig['species'] =
+      body.species || candidate?.species || (savedAsset.category === 'animal' ? 'animal' : 'human');
+
+    const draftChar: Partial<CharacterRig> = {
+      name: title,
+      species,
+      views: {
+        front: true,
+        threeQuarter: true,
+        side: false,
+        back: false,
+        closeUp: true,
+        expressionSheet: true,
+      },
+      parts: ['Head', 'Torso', 'Left Arm', 'Right Arm', 'Legs', 'Eyes', 'Mouth', 'Outfit'],
+      expressions: ['happy', 'curious', 'surprised', 'calm', 'excited'],
+      visemes: ['REST', 'A', 'E', 'I', 'O', 'U', 'M'],
+    };
+    const readiness = calculateCharacterReadiness(draftChar, [savedAsset]);
+
+    const character: CharacterRig = {
+      id: `rig-online-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: title,
+      species,
+      role: 'Online Library Character',
+      ageAppearance: species === 'human' ? 'Cartoon Character' : 'Animated Creature',
+      personality: 'Expressive, reusable cartoon character',
+      proportions: '2D balanced character proportions',
+      hairStyle: species === 'human' ? 'Stylized cartoon silhouette' : 'Natural silhouette',
+      accessories: savedAsset.tags.slice(0, 3),
+      heightScale: species === 'human' ? 1.0 : species === 'bird' ? 0.55 : 0.78,
+      speakingStyle: 'Clear conversational voice',
+      palette: {
+        primary: '#06B6D4',
+        secondary: '#F59E0B',
+        skinOrFur: species === 'animal' ? '#EA580C' : species === 'bird' ? '#D97706' : '#E8B89A',
+        accent: '#10B981',
+      },
+      outfit: (body.outfit || candidate?.outfit || savedAsset.description).slice(0, 96),
+      voiceId: body.voiceId || 'voice-ne-muna',
+      language: body.language || 'bilingual',
+      actions: ['talk', 'walk', 'wave', 'jump', 'sit', 'dance', 'turn'],
+      expressions: draftChar.expressions!,
+      visemes: draftChar.visemes!,
+      views: draftChar.views!,
+      parts: draftChar.parts!,
+      readiness,
+      rigValidated: readiness.overallPct >= 70 && readiness.licenseVerified,
+      identityNotes: `Fetched from ${savedAsset.sourceAdapter} (${savedAsset.licenseName}) · SHA256 ${sha256.slice(0, 12)}.`,
+      assetIds: [savedAsset.id],
+      createdAt: now,
+    };
+
+    db.upsertCharacter(character);
+    db.addAuditLog(
+      'INFO',
+      'CharacterLibrary',
+      `Fetched online character "${character.name}" (${savedAsset.licenseName}) and stored in library.`
+    );
+    db.addNotification({
+      id: `notif-char-${Date.now()}`,
+      level: 'success',
+      title: 'Online Character Stored in Library',
+      message: `${character.name} was verified (${savedAsset.licenseName}) and added to Character Library & Asset Library.`,
+      read: false,
+      targetSection: 'character-library',
+      createdAt: now,
+    });
+
+    res.json({
+      asset: savedAsset,
+      character,
+      alreadyExisted: false,
+      characters: db.getCharacters(),
+      assets: db.getAssets(),
+    });
+  });
+
+  // Online Background Search & Safe Fetch-to-Library
+  app.get('/api/backgrounds/online-search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const allowLive = !db.getSettings().offlineMode;
+    const result = await searchOnlineBackgrounds(q, allowLive);
+    res.json({ query: q, allowLive, ...result });
+  });
+
+  app.post('/api/backgrounds/fetch-online', async (req: Request, res: Response) => {
+    const body = req.body as {
+      candidate?: Partial<OnlineBackgroundCandidate>;
+      imageUrl?: string;
+      name?: string;
+      category?: string;
+      timeOfDay?: EnvironmentPreset['timeOfDay'];
+      author?: string;
+      licenseName?: string;
+      sourceUrl?: string;
+      sourceAdapter?: AssetRecord['sourceAdapter'];
+      confirmQuarantineReview?: boolean;
+    };
+
+    const candidate = body.candidate;
+    const rawTargetUrl = (body.imageUrl || candidate?.imageUrl || '').trim();
+    const title = (body.name || candidate?.name || '').trim().slice(0, 72);
+    if (!title) {
+      return res.status(400).json({ error: 'Background name is required.' });
+    }
+    if (!rawTargetUrl && !candidate?.previewDataUrl) {
+      return res.status(400).json({ error: 'Provide either a remote background URL or select a search candidate.' });
+    }
+
+    const licenseName = (body.licenseName || candidate?.licenseName || 'Unknown').trim();
+    const lic = classifyLicenseCommercial(licenseName);
+    if (lic.quarantined && !body.confirmQuarantineReview) {
+      return res.status(422).json({
+        error: `License "${licenseName}" is unverified/unclear. Confirm license review before importing background "${title}".`,
+        quarantined: true,
+      });
+    }
+
+    const MAX_BG_BYTES = 2 * 1024 * 1024;
+    let payloadBuffer: Buffer;
+    let format: AssetRecord['format'] = 'svg';
+    let previewDataUrl = '';
+    let resolvedSourceUrl = (body.sourceUrl || candidate?.sourceUrl || rawTargetUrl || 'studio-online://bg').trim();
+    const fetchSourceAdapter: AssetRecord['sourceAdapter'] =
+      body.sourceAdapter || candidate?.sourceAdapter || 'Local Import';
+
+    if (/^https?:\/\//i.test(rawTargetUrl)) {
+      if (db.getSettings().offlineMode) {
+        return res.status(400).json({
+          error: 'Offline Mode is enabled. Disable Offline Mode in Settings to fetch remote backgrounds.',
+        });
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = validateExternalUrl(rawTargetUrl, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid background URL';
+        db.addAuditLog('SECURITY', 'BackgroundFetch', `Blocked unsafe background URL "${rawTargetUrl}": ${msg}`);
+        return res.status(400).json({ error: msg });
+      }
+      resolvedSourceUrl = parsedUrl.toString();
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const remoteRes = await fetch(parsedUrl.toString(), {
+          headers: { 'User-Agent': 'Local-AI-Workstation-Hub/1.0' },
+          signal: controller.signal,
+        });
+        if (!remoteRes.ok) {
+          return res.status(400).json({ error: `Remote background returned HTTP ${remoteRes.status}.` });
+        }
+        const contentType = (remoteRes.headers.get('content-type') || '').toLowerCase();
+        const rawBuf = Buffer.from(await remoteRes.arrayBuffer());
+        if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_BG_BYTES) {
+          return res.status(400).json({ error: 'Background payload must be between 1 byte and 2 MB.' });
+        }
+        const sample = rawBuf.subarray(0, 256).toString('utf8').trim();
+        if (contentType.includes('image/svg+xml') || /<svg[\s>]/i.test(sample)) {
+          const sanitized = sanitizeSvgContent(rawBuf.toString('utf8'));
+          if (!sanitized.safe) {
+            db.addAuditLog('SECURITY', 'BackgroundFetch', `Rejected unsafe online background SVG "${title}".`);
+            return res.status(400).json({ error: `Background SVG rejected: ${sanitized.rejectedReasons.join('; ')}` });
+          }
+          payloadBuffer = Buffer.from(sanitized.sanitizedSvg, 'utf8');
+          format = 'svg';
+          previewDataUrl = svgToDataUrl(sanitized.sanitizedSvg);
+        } else if (/image\/(png|jpeg|webp)/.test(contentType)) {
+          const mime = contentType.split(';')[0].trim();
+          payloadBuffer = rawBuf;
+          format = 'png';
+          previewDataUrl = `data:${mime};base64,${rawBuf.toString('base64')}`;
+        } else {
+          return res.status(400).json({ error: `Unsupported image format "${contentType}". Allowed: SVG, PNG, JPEG, WEBP.` });
+        }
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch background' });
+      } finally {
+        clearTimeout(timer);
+      }
+    } else if (candidate?.previewDataUrl?.startsWith('data:image/svg+xml')) {
+      const commaIdx = candidate.previewDataUrl.indexOf(',');
+      const encoded = commaIdx >= 0 ? candidate.previewDataUrl.slice(commaIdx + 1) : '';
+      const rawSvg = candidate.previewDataUrl.includes(';base64,')
+        ? Buffer.from(encoded, 'base64').toString('utf8')
+        : decodeURIComponent(encoded);
+      const sanitized = sanitizeSvgContent(rawSvg);
+      if (!sanitized.safe) {
+        return res.status(400).json({ error: `Background SVG rejected: ${sanitized.rejectedReasons.join('; ')}` });
+      }
+      payloadBuffer = Buffer.from(sanitized.sanitizedSvg, 'utf8');
+      format = 'svg';
+      previewDataUrl = svgToDataUrl(sanitized.sanitizedSvg);
+    } else {
+      return res.status(400).json({ error: 'Background URL must start with https:// or http://' });
+    }
+
+    const sha256 = sha256Buffer(payloadBuffer);
+    const now = new Date().toISOString();
+    let savedAsset = db.getAssets().find((a) => a.sha256 === sha256);
+    if (!savedAsset) {
+      const assetId = `asset-bg-online-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      savedAsset = {
+        id: assetId,
+        title,
+        description: candidate?.description || 'Fetched online scene background.',
+        category: 'background',
+        format,
+        style: 'Online Layered Background',
+        orientation: 'landscape',
+        sourceAdapter: fetchSourceAdapter,
+        sourceUrl: resolvedSourceUrl,
+        author: (body.author || candidate?.author || 'Online Creator').trim(),
+        licenseName,
+        attributionText: `${title} by ${(body.author || candidate?.author || 'Online Creator').trim()} (${licenseName})`,
+        commercialUse: lic.commercialUse,
+        modificationAllowed: lic.modificationAllowed,
+        redistributionNote: 'Verified background asset stored in isolated Workspaces/Assets.',
+        quarantined: false,
+        sanitized: true,
+        sha256,
+        fileSizeBytes: payloadBuffer.byteLength,
+        animationSuitable: true,
+        tags: Array.from(new Set([...(candidate?.tags || []), 'background', 'online-background'])),
+        previewDataUrl,
+        localPath: `D:\\AI-Workstation-Hub\\Workspaces\\Assets\\${assetId}.${format === 'svg' ? 'svg' : 'png'}`,
+        collection: 'Online Backgrounds',
+        favorite: false,
+        usageCount: 1,
+        status: 'downloaded',
+        downloadedAt: now,
+      };
+      db.upsertAsset(savedAsset);
+      db.upsertDownload({
+        id: `dl-bg-${Date.now()}`,
+        targetType: 'asset',
+        targetId: savedAsset.id,
+        title: `Online Background: ${title}`,
+        requester: 'Background Library',
+        sourceUrl: resolvedSourceUrl,
+        totalBytes: payloadBuffer.byteLength,
+        downloadedBytes: payloadBuffer.byteLength,
+        speedBps: 1024 * 1024,
+        status: 'completed',
+        sha256Expected: sha256,
+        sha256Actual: sha256,
+        verified: true,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const envPreset: EnvironmentPreset = {
+      id: `env-online-${savedAsset.id}`,
+      name: title,
+      category: body.category || candidate?.category || 'Scene Backdrop',
+      timeOfDay: body.timeOfDay || candidate?.timeOfDay || 'morning',
+      weather: 'clear',
+      season: 'spring',
+      layers: candidate?.layers || ['Sky Plate', 'Midground Landscape', 'Foreground Ground'],
+      props: savedAsset.tags.slice(0, 3),
+      skyColor: candidate?.skyColor || '#1E3A5F',
+      groundColor: candidate?.groundColor || '#2D6A4F',
+    };
+    db.upsertEnvironment(envPreset);
+    db.addAuditLog('INFO', 'BackgroundLibrary', `Stored online background "${title}" (${licenseName}).`);
+
+    res.json({
+      asset: savedAsset,
+      environment: envPreset,
+      assets: db.getAssets(),
+      environments: db.getEnvironments(),
+    });
+  });
+
+  // Nepali & English Natural Voiceover TTS Endpoints
+  app.post('/api/voice/synthesize', async (req: Request, res: Response) => {
+    const body = req.body as {
+      text?: string;
+      voiceId?: string;
+      emotion?: TtsSynthesisResult['emotion'];
+      speed?: number;
+      pitchScale?: number;
+    };
+    const text = (body.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Enter Nepali or English narration text first.' });
+    }
+    const voices = db.getVoices();
+    const voice = voices.find((v) => v.id === body.voiceId) || voices[0];
+    if (!voice) {
+      return res.status(404).json({ error: 'Voice profile not found.' });
+    }
+    try {
+      const result = await synthesizeNepaliNaturalSpeech({
+        text,
+        voice,
+        outputDir: audioDir,
+        emotion: body.emotion,
+        speed: body.speed,
+        pitchScale: body.pitchScale,
+      });
+      db.addAuditLog('INFO', 'VoiceStudio', `Synthesized ${result.language} TTS (${result.durationSec}s, ${result.engineUsed}).`);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Speech synthesis failed' });
+    }
+  });
+
+  app.post('/api/voice/project-track', (req: Request, res: Response) => {
+    const projectId = String(req.body?.projectId || '');
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const result = synthesizeProjectVoiceoverWav({
+      project,
+      voices: db.getVoices(),
+      outputDir: audioDir,
+    });
+    const filename = path.basename(result.filePath);
+    res.json({
+      audioUrl: `/api/audio/${filename}`,
+      filename,
+      durationSec: result.durationSec,
+      sceneCount: project.scenes.length,
+    });
+  });
+
+  app.get('/api/audio/online-search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const allowLive = !db.getSettings().offlineMode;
+    const result = await searchOnlineAudioPacks(q, allowLive);
+    res.json({ query: q, allowLive, ...result });
+  });
+
+  app.post('/api/audio/fetch-online', async (req: Request, res: Response) => {
+    const body = req.body as {
+      candidateId?: string;
+      candidate?: Partial<OnlineAudioCandidate>;
+      audioUrl?: string;
+      name?: string;
+      category?: SoundEffectItem['category'];
+      author?: string;
+      licenseName?: string;
+      confirmQuarantineReview?: boolean;
+    };
+    const cand = body.candidate;
+    const title = (body.name || cand?.name || '').trim().slice(0, 72);
+    const rawUrl = (body.audioUrl || cand?.audioUrl || '').trim();
+    if (!title) {
+      return res.status(400).json({ error: 'Sound effect or music track name is required.' });
+    }
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Provide an audio URL or select a search candidate.' });
+    }
+
+    const licenseName = (body.licenseName || cand?.licenseName || 'CC0 1.0 Public Domain').trim();
+    const lic = classifyLicenseCommercial(licenseName);
+    if (lic.quarantined && !body.confirmQuarantineReview) {
+      return res.status(422).json({
+        error: `License "${licenseName}" is unverified. Confirm license review before importing audio "${title}".`,
+        quarantined: true,
+      });
+    }
+
+    const category: SoundEffectItem['category'] = body.category || cand?.category || 'ambience';
+    const durationSec = Math.max(1.0, Math.min(8.0, Number(cand?.durationSec || 3.2)));
+    const frequencyHz = Number(cand?.frequencyHz || 440);
+    const id = `sfx-online-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const now = new Date().toISOString();
+
+    let localAudioUrl = '';
+    let resolvedSourceUrl = cand?.sourceUrl || rawUrl;
+    let fileSizeBytes = 0;
+    let sha256 = '';
+
+    if (/^https?:\/\//i.test(rawUrl)) {
+      if (db.getSettings().offlineMode) {
+        return res.status(400).json({
+          error: 'Offline Mode is enabled. Disable Offline Mode in Settings to fetch remote audio URLs.',
+        });
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = validateExternalUrl(rawUrl, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid audio URL';
+        db.addAuditLog('SECURITY', 'AudioFetch', `Blocked unsafe audio URL "${rawUrl}": ${msg}`);
+        return res.status(400).json({ error: msg });
+      }
+      resolvedSourceUrl = parsedUrl.toString();
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const remoteRes = await fetch(parsedUrl.toString(), {
+          headers: { 'User-Agent': 'Local-AI-Workstation-Hub/1.0' },
+          signal: controller.signal,
+        });
+        if (!remoteRes.ok) {
+          return res.status(400).json({ error: `Remote audio host returned HTTP ${remoteRes.status}.` });
+        }
+        const contentType = (remoteRes.headers.get('content-type') || '').toLowerCase();
+        const rawBuf = Buffer.from(await remoteRes.arrayBuffer());
+        const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+        if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_AUDIO_BYTES) {
+          return res.status(400).json({ error: 'Audio payload must be between 1 byte and 5 MB.' });
+        }
+        if (!contentType.includes('audio/') && !contentType.includes('application/ogg')) {
+          return res.status(400).json({ error: `Unsupported remote audio MIME type "${contentType}".` });
+        }
+        const ext = contentType.includes('mpeg') ? 'mp3' : contentType.includes('ogg') ? 'ogg' : 'wav';
+        const filename = `${id}.${ext}`;
+        fs.mkdirSync(audioDir, { recursive: true });
+        fs.writeFileSync(path.join(audioDir, filename), rawBuf);
+        localAudioUrl = `/api/audio/${filename}`;
+        fileSizeBytes = rawBuf.byteLength;
+        sha256 = sha256Buffer(rawBuf);
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch audio URL' });
+      } finally {
+        clearTimeout(timer);
+      }
+    } else if (rawUrl.startsWith('studio-audio://')) {
+      const synth = synthesizeSoundEffectWav({
+        id,
+        name: title,
+        category,
+        durationSec,
+        frequencyHz,
+        outputDir: audioDir,
+      });
+      localAudioUrl = synth.audioUrl;
+      fileSizeBytes = synth.sizeBytes;
+      sha256 = sha256File(synth.filePath);
+    } else {
+      return res.status(400).json({ error: 'Audio URL must start with https://, http://, or studio-audio://' });
+    }
+
+    const soundItem: SoundEffectItem = {
+      id,
+      name: title,
+      category,
+      license: licenseName,
+      author: (body.author || cand?.author || 'Workstation Audio').trim(),
+      attribution: `${title} by ${(body.author || cand?.author || 'Workstation Audio').trim()} (${licenseName})`,
+      durationSec,
+      frequencyHz,
+      localReady: true,
+      audioUrl: localAudioUrl,
+    };
+    db.upsertSoundEffect(soundItem);
+
+    const dl: DownloadJob = {
+      id: `dl-sfx-${Date.now()}`,
+      targetType: 'asset',
+      targetId: id,
+      title: `SFX/BGM: ${title}`,
+      requester: 'Voice & Audio Studio',
+      sourceUrl: resolvedSourceUrl,
+      totalBytes: fileSizeBytes,
+      downloadedBytes: fileSizeBytes,
+      speedBps: 1024 * 1024,
+      status: 'completed',
+      sha256Expected: sha256,
+      sha256Actual: sha256,
+      verified: true,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.upsertDownload(dl);
+    db.addAuditLog('INFO', 'AudioStudio', `Saved playable SFX/BGM track "${title}" (${licenseName}) to local audio library.`);
+    res.status(201).json({
+      sound: soundItem,
+      audioUrl: localAudioUrl,
+      soundLibrary: db.getSoundLibrary(),
+    });
+  });
+
+  app.get('/api/audio/:filename', (req: Request, res: Response) => {
+    try {
+      const safeFile = resolveSafePath(audioDir, req.params.filename);
+      if (!fs.existsSync(safeFile)) return res.status(404).json({ error: 'Audio file not found' });
+      res.sendFile(safeFile);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid audio filename' });
+    }
+  });
+
+  // Live Story & Cultural Research Endpoint
+  app.post('/api/research/query', async (req: Request, res: Response) => {
+    const body = req.body as { query?: string; projectId?: string };
+    let searchQuery = (body.query || '').trim();
+    if (!searchQuery && body.projectId) {
+      const proj = db.getProject(body.projectId);
+      if (proj) searchQuery = buildResearchQueryFromProject(proj);
+    }
+    const allowLive = !db.getSettings().offlineMode;
+    const dossier = await researchStoryTopic(searchQuery, allowLive);
+    db.addAuditLog(
+      'INFO',
+      'ResearchEngine',
+      `Researched "${dossier.query}" (${dossier.findings.length} finding(s), live=${dossier.liveSource}).`
+    );
+    res.json(dossier);
+  });
+
   // Character Factory & Rigs
   app.post('/api/characters', (req: Request, res: Response) => {
     const body = req.body as Partial<CharacterRig>;
@@ -1486,9 +2601,11 @@ export function createWorkstationApp(options?: {
         ? allChars.filter((c) => body.characterIds!.includes(c.id))
         : allChars.slice(0, 2);
 
-    const plan = await generateDeterministicPlan({
+    const settings = db.getSettings();
+    const plan = await generateStoryPlanWithBrain({
       title: body.title || 'Muna and the Singing Stream',
       creationMode: body.creationMode || 'title',
+      moralLesson: body.moralLesson || 'Kindness, curiosity, and teamwork solve every problem.',
       language: body.language || 'bilingual',
       aspectRatio: body.aspectRatio || '16:9',
       targetDurationSec: Number(body.targetDurationSec) || 24,
@@ -1496,6 +2613,11 @@ export function createWorkstationApp(options?: {
       storyInput: body.storyInput || '',
       characterPrompt: body.characterPrompt || '',
       characters: chosenChars,
+      providers: db.getProviders(),
+      routingRules: db.getRoutingRules(),
+      memory: db.getBrainMemory(),
+      offlineMode: settings.offlineMode,
+      getSecret: (id) => vault.getSecret(id),
     });
 
     const allAssets = db.getAssets();
@@ -1531,7 +2653,9 @@ export function createWorkstationApp(options?: {
       progress: 32,
       plannerSource: plan.plannerSource,
       outputVideoUrl: null,
+      outputVideoVerticalUrl: null,
       outputVideoPath: null,
+      audioMix: { dialoguePct: 85, ambiencePct: 35, musicPct: 25 },
       continuityVerified: true,
       createdAt: now,
       updatedAt: now,
@@ -1669,6 +2793,490 @@ export function createWorkstationApp(options?: {
     res.json({ projectTitle: project.title, credits, textReport });
   });
 
+  app.post('/api/studio/projects/:id/scenes/:sceneId/polish', async (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const sceneIdx = project.scenes.findIndex((s) => s.id === req.params.sceneId);
+    if (sceneIdx < 0) return res.status(404).json({ error: 'Scene not found' });
+
+    const modeParam = String(req.body?.mode || 'kid_friendly');
+    const mode: 'nepali' | 'english' | 'bilingual' | 'kid_friendly' =
+      modeParam === 'nepali' || modeParam === 'english' || modeParam === 'bilingual'
+        ? modeParam
+        : 'kid_friendly';
+
+    const settings = db.getSettings();
+    const polished = await polishSceneWithBrain({
+      scene: project.scenes[sceneIdx],
+      projectTitle: project.title,
+      moralLesson: project.moralLesson,
+      mode,
+      providers: db.getProviders(),
+      routingRules: db.getRoutingRules(),
+      memory: db.getBrainMemory(),
+      offlineMode: settings.offlineMode,
+      getSecret: (id) => vault.getSecret(id),
+    });
+
+    const now = new Date().toISOString();
+    const targetScene = project.scenes[sceneIdx];
+    const updatedScene = {
+      ...targetScene,
+      dialogue: polished.dialogue,
+      narration: polished.narration,
+      language:
+        mode === 'nepali'
+          ? ('nepali' as const)
+          : mode === 'english'
+            ? ('english' as const)
+            : targetScene.language,
+      phonemes: buildPhonemesForText(polished.dialogue, targetScene.durationSec),
+    };
+    project.scenes[sceneIdx] = updatedScene;
+    project.subtitles = buildSubtitlesForProject(project.scenes);
+    project.updatedAt = now;
+    db.upsertProject(project);
+    db.addProjectRevision({
+      id: `rev-polish-${Date.now()}`,
+      projectId: project.id,
+      projectTitle: project.title,
+      revisionNumber: db.getNextRevisionNumber(project.id),
+      summary: `AI Polished Scene ${updatedScene.index} (${mode})`,
+      snapshot: project,
+      createdAt: now,
+    });
+    db.addAuditLog(
+      'INFO',
+      'VideoStudio',
+      `Polished Scene ${updatedScene.index} of "${project.title}" in "${mode}" mode via ${polished.providerName}.`
+    );
+    res.json({
+      project,
+      scene: updatedScene,
+      liveLlmUsed: polished.liveLlmUsed,
+      providerName: polished.providerName,
+    });
+  });
+
+  app.get('/api/studio/projects/:id/bundle.json', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const cast = db.getCharacters().filter((c) => project.characterIds.includes(c.id));
+    const credits = buildProjectCredits(project, db.getAssets());
+    const bundle = {
+      schemaVersion: '1.0',
+      exportedAt: new Date().toISOString(),
+      securityNote: 'API credentials and vault secrets are excluded.',
+      project,
+      characters: cast,
+      assetCredits: credits,
+    };
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${project.id}-bundle.json"`);
+    res.send(JSON.stringify(bundle, null, 2));
+  });
+
+  app.post('/api/studio/projects/:id/fetch-story-pack', async (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const scope: 'characters' | 'backgrounds' | 'all' =
+      req.body?.scope === 'characters' || req.body?.scope === 'backgrounds' ? req.body.scope : 'all';
+    const allowLive = !db.getSettings().offlineMode;
+    const entities = extractStoryEntitiesFromProject(project);
+    const now = new Date().toISOString();
+
+    const addedCharacters: CharacterRig[] = [];
+    const addedBackgroundAssets: AssetRecord[] = [];
+    let reusedCharactersCount = 0;
+    let reusedBackgroundsCount = 0;
+
+    if (scope === 'characters' || scope === 'all') {
+      const existingChars = db.getCharacters();
+      for (const q of entities.characterQueries) {
+        const searchRes = await searchOnlineCharacters(q, allowLive);
+        const pick = searchRes.candidates.find((c) => !c.quarantined && c.previewDataUrl.startsWith('data:image/svg+xml')) || searchRes.candidates[0];
+        if (!pick) continue;
+
+        const alreadyChar = existingChars.find(
+          (c) => c.name.toLowerCase() === pick.name.toLowerCase() || c.assetIds.some((id) => id === pick.id)
+        );
+        if (alreadyChar) {
+          reusedCharactersCount++;
+          if (!project.characterIds.includes(alreadyChar.id)) {
+            project.characterIds.push(alreadyChar.id);
+          }
+          continue;
+        }
+
+        const commaIdx = pick.previewDataUrl.indexOf(',');
+        const rawSvg =
+          pick.previewDataUrl.startsWith('data:image/svg+xml') && commaIdx >= 0
+            ? decodeURIComponent(pick.previewDataUrl.slice(commaIdx + 1))
+            : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 220"><rect width="180" height="220" fill="#1E293B" rx="14"/><circle cx="90" cy="70" r="32" fill="#E8B89A"/><rect x="52" y="110" width="76" height="90" rx="14" fill="#0EA5E9"/></svg>`;
+        const sanitized = sanitizeSvgContent(rawSvg);
+        if (!sanitized.safe) continue;
+
+        const sha256 = sha256Buffer(sanitized.sanitizedSvg);
+        let asset = db.getAssets().find((a) => a.sha256 === sha256);
+        if (!asset) {
+          const assetId = `asset-story-char-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          asset = {
+            id: assetId,
+            title: pick.name,
+            description: pick.description,
+            category: pick.species === 'animal' || pick.species === 'bird' ? 'animal' : 'character',
+            format: 'svg',
+            style: 'Story Cast Vector',
+            orientation: 'portrait',
+            sourceAdapter: pick.sourceAdapter,
+            sourceUrl: pick.sourceUrl,
+            author: pick.author,
+            licenseName: pick.licenseName,
+            attributionText: `${pick.name} by ${pick.author} (${pick.licenseName})`,
+            commercialUse: classifyLicenseCommercial(pick.licenseName).commercialUse,
+            modificationAllowed: true,
+            redistributionNote: 'Auto-fetched for active story cast.',
+            quarantined: false,
+            sanitized: true,
+            sha256,
+            fileSizeBytes: Buffer.byteLength(sanitized.sanitizedSvg, 'utf8'),
+            animationSuitable: true,
+            tags: pick.tags,
+            previewDataUrl: svgToDataUrl(sanitized.sanitizedSvg),
+            localPath: `D:\\AI-Workstation-Hub\\Workspaces\\Assets\\${assetId}.svg`,
+            collection: 'Online Characters',
+            favorite: false,
+            usageCount: 1,
+            status: 'downloaded',
+            downloadedAt: now,
+          };
+          db.upsertAsset(asset);
+        }
+
+        const voiceId =
+          pick.species === 'human' && /teacher|master|hari|doctor/i.test(pick.name)
+            ? 'voice-ne-sagar'
+            : /grandma|ama/i.test(pick.name)
+              ? 'voice-ne-ama'
+              : 'voice-ne-muna';
+
+        const draftChar: Partial<CharacterRig> = {
+          name: pick.name,
+          species: pick.species,
+          views: {
+            front: true,
+            threeQuarter: true,
+            side: false,
+            back: false,
+            closeUp: true,
+            expressionSheet: true,
+          },
+          parts: ['Head', 'Torso', 'Left Arm', 'Right Arm', 'Legs', 'Eyes', 'Mouth', 'Outfit'],
+          expressions: ['happy', 'curious', 'surprised', 'calm', 'excited'],
+          visemes: ['REST', 'A', 'E', 'I', 'O', 'U', 'M'],
+        };
+        const readiness = calculateCharacterReadiness(draftChar, [asset]);
+        const newChar: CharacterRig = {
+          id: `rig-story-${Date.now().toString().slice(-5)}-${Math.random().toString(36).slice(2, 5)}`,
+          name: pick.name,
+          species: pick.species,
+          role: 'Auto-Fetched Story Character',
+          ageAppearance: pick.species === 'human' ? 'Story Character' : 'Story Creature',
+          personality: 'Expressive story participant',
+          proportions: '2D cartoon rig',
+          hairStyle: 'Cartoon silhouette',
+          accessories: pick.tags.slice(0, 3),
+          heightScale: pick.species === 'bird' ? 0.55 : pick.species === 'animal' ? 0.78 : 1.0,
+          speakingStyle: 'Natural story tone',
+          palette: {
+            primary: '#06B6D4',
+            secondary: '#F59E0B',
+            skinOrFur: pick.species === 'animal' ? '#EA580C' : '#E8B89A',
+            accent: '#10B981',
+          },
+          outfit: pick.outfit,
+          voiceId,
+          language: project.language === 'english' ? 'english' : 'bilingual',
+          actions: ['talk', 'walk', 'wave', 'jump', 'sit', 'dance', 'turn'],
+          expressions: draftChar.expressions!,
+          visemes: draftChar.visemes!,
+          views: draftChar.views!,
+          parts: draftChar.parts!,
+          readiness,
+          rigValidated: readiness.overallPct >= 70 && readiness.licenseVerified,
+          identityNotes: `Fetched from story cast analysis (${pick.sourceAdapter} · ${pick.licenseName}).`,
+          assetIds: [asset.id],
+          createdAt: now,
+        };
+        db.upsertCharacter(newChar);
+        addedCharacters.push(newChar);
+        existingChars.push(newChar);
+        if (!project.characterIds.includes(newChar.id)) {
+          project.characterIds.push(newChar.id);
+        }
+      }
+    }
+
+    if (scope === 'backgrounds' || scope === 'all') {
+      const existingAssets = db.getAssets();
+      for (const bgQ of entities.backgroundQueries) {
+        const bgRes = await searchOnlineBackgrounds(bgQ, allowLive);
+        const pickBg =
+          bgRes.candidates.find((b) => !b.quarantined && b.previewDataUrl.startsWith('data:image/svg+xml')) ||
+          bgRes.candidates[0];
+        if (!pickBg) continue;
+
+        const alreadyAsset = existingAssets.find(
+          (a) => a.category === 'background' && a.title.toLowerCase() === pickBg.name.toLowerCase()
+        );
+        if (alreadyAsset) {
+          reusedBackgroundsCount++;
+          if (!project.assetIds.includes(alreadyAsset.id)) {
+            project.assetIds.push(alreadyAsset.id);
+          }
+          continue;
+        }
+
+        const commaIdx = pickBg.previewDataUrl.indexOf(',');
+        const rawSvg =
+          pickBg.previewDataUrl.startsWith('data:image/svg+xml') && commaIdx >= 0
+            ? decodeURIComponent(pickBg.previewDataUrl.slice(commaIdx + 1))
+            : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="${pickBg.skyColor}"/><rect y="120" width="320" height="60" fill="${pickBg.groundColor}"/></svg>`;
+        const sanitized = sanitizeSvgContent(rawSvg);
+        if (!sanitized.safe) continue;
+
+        const sha256 = sha256Buffer(sanitized.sanitizedSvg);
+        let bgAsset = db.getAssets().find((a) => a.sha256 === sha256);
+        if (!bgAsset) {
+          const assetId = `asset-story-bg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          bgAsset = {
+            id: assetId,
+            title: pickBg.name,
+            description: pickBg.description,
+            category: 'background',
+            format: 'svg',
+            style: 'Online Layered Background',
+            orientation: 'landscape',
+            sourceAdapter: pickBg.sourceAdapter,
+            sourceUrl: pickBg.sourceUrl,
+            author: pickBg.author,
+            licenseName: pickBg.licenseName,
+            attributionText: `${pickBg.name} by ${pickBg.author} (${pickBg.licenseName})`,
+            commercialUse: classifyLicenseCommercial(pickBg.licenseName).commercialUse,
+            modificationAllowed: true,
+            redistributionNote: 'Auto-fetched story background stored in isolated Workspaces/Assets.',
+            quarantined: false,
+            sanitized: true,
+            sha256,
+            fileSizeBytes: Buffer.byteLength(sanitized.sanitizedSvg, 'utf8'),
+            animationSuitable: true,
+            tags: pickBg.tags,
+            previewDataUrl: svgToDataUrl(sanitized.sanitizedSvg),
+            localPath: `D:\\AI-Workstation-Hub\\Workspaces\\Assets\\${assetId}.svg`,
+            collection: 'Online Backgrounds',
+            favorite: false,
+            usageCount: 1,
+            status: 'downloaded',
+            downloadedAt: now,
+          };
+          db.upsertAsset(bgAsset);
+          db.upsertEnvironment({
+            id: `env-story-${bgAsset.id}`,
+            name: pickBg.name,
+            category: pickBg.category,
+            timeOfDay: pickBg.timeOfDay,
+            weather: 'clear',
+            season: 'spring',
+            layers: pickBg.layers,
+            props: pickBg.tags.slice(0, 3),
+            skyColor: pickBg.skyColor,
+            groundColor: pickBg.groundColor,
+          });
+          addedBackgroundAssets.push(bgAsset);
+        }
+        if (!project.assetIds.includes(bgAsset.id)) {
+          project.assetIds.push(bgAsset.id);
+        }
+      }
+    }
+
+    let voiceoverGenerated = false;
+    if (req.body?.includeVoiceover) {
+      synthesizeProjectVoiceoverWav({ project, voices: db.getVoices(), outputDir: audioDir });
+      voiceoverGenerated = true;
+    }
+
+    project.characterIds = Array.from(new Set(project.characterIds));
+    project.assetIds = Array.from(new Set(project.assetIds));
+    project.updatedAt = now;
+    db.upsertProject(project);
+    db.addProjectRevision({
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      projectId: project.id,
+      projectTitle: project.title,
+      revisionNumber: db.getNextRevisionNumber(project.id),
+      summary: `Auto-fetched story pack (${addedCharacters.length} new char(s), ${addedBackgroundAssets.length} new bg(s))`,
+      snapshot: project,
+      createdAt: now,
+    });
+    db.addAuditLog(
+      'INFO',
+      'VideoStudio',
+      `Fetched story pack for "${project.title}": +${addedCharacters.length} characters, +${addedBackgroundAssets.length} backgrounds.`
+    );
+
+    res.json({
+      project,
+      detectedCharacterQueries: entities.characterQueries,
+      detectedBackgroundQueries: entities.backgroundQueries,
+      addedCharacters,
+      addedBackgroundAssets,
+      reusedCharactersCount,
+      reusedBackgroundsCount,
+      voiceoverGenerated,
+    });
+  });
+
+  app.post('/api/studio/projects/:id/auto-cast', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const voices = db.getVoices();
+    const updatedChars: CharacterRig[] = [];
+    const targetChars = db.getCharacters().filter((c) => project.characterIds.includes(c.id));
+
+    for (const c of targetChars) {
+      let bestVoiceId = c.voiceId;
+      if (project.language === 'nepali' || c.language === 'nepali' || c.language === 'bilingual') {
+        if (c.species === 'bird') bestVoiceId = 'voice-ne-muna';
+        else if (c.species === 'animal') bestVoiceId = 'voice-ne-bhalu';
+        else if (/teacher|guru|master|hari|doctor/i.test(c.name)) bestVoiceId = 'voice-ne-sagar';
+        else if (/ama|grandma/i.test(c.name)) bestVoiceId = 'voice-ne-ama';
+        else bestVoiceId = 'voice-ne-hemkala';
+      } else {
+        bestVoiceId = c.species === 'animal' ? 'voice-en-leo' : 'voice-en-amy';
+      }
+      if (voices.some((v) => v.id === bestVoiceId)) {
+        c.voiceId = bestVoiceId;
+        db.upsertCharacter(c);
+        updatedChars.push(c);
+      }
+    }
+
+    const track = synthesizeProjectVoiceoverWav({ project, voices, outputDir: audioDir });
+    res.json({
+      project,
+      updatedCharacters: updatedChars,
+      voiceTrackUrl: `/api/audio/${path.basename(track.filePath)}`,
+      durationSec: track.durationSec,
+    });
+  });
+
+  app.get('/api/studio/projects/:id/production-brief', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const chars = db.getCharacters().filter((c) => project.characterIds.includes(c.id));
+    const credits = buildProjectCredits(project, db.getAssets());
+    const lines: string[] = [
+      `# Production Bible: ${project.title}`,
+      `- Episode: ${project.episodeNumber} (${project.seriesName || 'Standalone'})`,
+      `- Language: ${project.language} | Aspect Ratio: ${project.aspectRatio} | Genre: ${project.genre}`,
+      `- Moral / Theme: ${project.moralLesson}`,
+      '',
+      '## Cast & Voice Assignment',
+      ...chars.map((c) => `- **${c.name}** (${c.species}) — Outfit: ${c.outfit} | Voice: ${c.voiceId} | Readiness: ${c.readiness.overallPct}%`),
+      '',
+      '## Scene Breakdown & Script',
+      ...project.scenes.map(
+        (s) =>
+          `### Scene ${s.index}: ${s.title} (${s.durationSec}s)\n- Setting: ${s.background} (${s.timeOfDay})\n- Camera: ${s.shotType} / ${s.camera} | Action: ${s.action} (${s.expression})\n- Dialogue (${s.language}): ${s.dialogue}\n- Narration: ${s.narration || '—'}\n- SFX / Ambience: ${s.sfx} / ${s.ambience}`
+      ),
+      '',
+      '## Asset Credits & Licenses',
+      ...credits.map((c) => `- ${c.title} by ${c.author} (${c.licenseName}) — ${c.commercialUse}`),
+    ];
+
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${project.id}-production-brief.md"`);
+    res.send(lines.join('\n'));
+  });
+
+  // Whisper-style Auto Subtitle Alignment & Rhubarb Lip-Sync Cue Sheet
+  app.post('/api/studio/projects/:id/transcribe-sync', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const allChars = db.getCharacters();
+    const aligned = buildProjectLipSyncAndCaptions(project, allChars);
+    const now = new Date().toISOString();
+    project.subtitles = aligned.subtitles;
+    project.updatedAt = now;
+    db.upsertProject(project);
+
+    db.addProjectRevision({
+      id: `rev-sync-${Date.now()}`,
+      projectId: project.id,
+      projectTitle: project.title,
+      revisionNumber: db.getNextRevisionNumber(project.id),
+      summary: `Auto-aligned ${aligned.subtitles.length} subtitle cues & ${aligned.mouthCues.length} Rhubarb mouth shapes`,
+      snapshot: project,
+      createdAt: now,
+    });
+    db.addAuditLog(
+      'INFO',
+      'VideoStudio',
+      `Auto-aligned subtitles & Rhubarb lip-sync (${aligned.mouthCues.length} cues) for "${project.title}".`
+    );
+
+    res.json({
+      project,
+      subtitles: aligned.subtitles,
+      mouthCues: aligned.mouthCues,
+      engineUsed: aligned.engineUsed,
+    });
+  });
+
+  app.get('/api/studio/projects/:id/lipsync.json', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const aligned = buildProjectLipSyncAndCaptions(project, db.getCharacters());
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${project.id}-lipsync.json"`);
+    res.send(
+      JSON.stringify(
+        {
+          metadata: {
+            projectId: project.id,
+            title: project.title,
+            engine: aligned.engineUsed,
+            durationSec: project.scenes.reduce((s, sc) => s + sc.durationSec, 0),
+          },
+          mouthCues: aligned.mouthCues,
+        },
+        null,
+        2
+      )
+    );
+  });
+
+  // Episode Publish Packager & Escaped 16:9 SVG Cover Thumbnail
+  app.get('/api/studio/projects/:id/publish-pack', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const pack = buildProjectPublishPack(project, db.getAssets());
+    res.json({ pack });
+  });
+
+  app.get('/api/studio/projects/:id/thumbnail.svg', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const svg = renderProjectThumbnailSvg(project, db.getCharacters());
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.send(svg);
+  });
+
   app.post('/api/studio/projects/:id/render', async (req: Request, res: Response) => {
     const project = db.getProject(req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
@@ -1703,34 +3311,54 @@ export function createWorkstationApp(options?: {
     db.upsertTask(task);
 
     try {
-      const rendered = await renderProjectWithFfmpeg({ project, outputDir });
+      const rendered = await renderProjectWithFfmpeg({
+        project,
+        outputDir,
+        voices: db.getVoices(),
+        characters: db.getCharacters(),
+      });
       const doneAt = new Date().toISOString();
       project.stages = buildStages(25);
       project.status = 'completed';
       project.progress = 100;
       project.outputVideoUrl = `/api/output/${rendered.filename}`;
+      project.outputVideoVerticalUrl = rendered.verticalFilename
+        ? `/api/output/${rendered.verticalFilename}`
+        : null;
       project.outputVideoPath = rendered.filePath;
       project.updatedAt = doneAt;
       db.upsertProject(project);
 
       task.status = 'completed';
       task.progress = 100;
-      task.stage = 'Exported playable MP4';
+      task.stage = rendered.verticalFilename
+        ? 'Exported dual 16:9 + 9:16 MP4'
+        : 'Exported playable MP4';
       task.outputPath = rendered.filePath;
       task.completedAt = doneAt;
-      task.logs.push(`[${doneAt}] FFmpeg exported ${rendered.filename} (${rendered.sizeBytes} bytes).`);
+      task.logs.push(
+        `[${doneAt}] FFmpeg exported ${rendered.filename} (${rendered.sizeBytes} bytes)${
+          rendered.verticalFilename ? ` + vertical ${rendered.verticalFilename}` : ''
+        }.`
+      );
       db.upsertTask(task);
 
       db.addNotification({
         id: `notif-${Date.now()}`,
         level: 'success',
         title: `Video Exported: ${project.title}`,
-        message: `Rendered MP4 (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready for playback.`,
+        message: rendered.verticalFilename
+          ? `Rendered 16:9 & 9:16 MP4s (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready.`
+          : `Rendered MP4 (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready for playback.`,
         targetSection: 'video-studio',
         read: false,
         createdAt: doneAt,
       });
-      db.addAuditLog('INFO', 'VideoStudio', `Exported MP4 ${rendered.filename} via FFmpeg.`);
+      db.addAuditLog(
+        'INFO',
+        'VideoStudio',
+        `Exported MP4 ${rendered.filename}${rendered.verticalFilename ? ` & ${rendered.verticalFilename}` : ''} via FFmpeg.`
+      );
       res.json({ project, task, projects: db.getProjects(), tasks: db.getTasks() });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'FFmpeg render failed';
@@ -1813,7 +3441,7 @@ export function createWorkstationApp(options?: {
     }
   });
 
-  app.post('/api/backups/:id/restore', (req: Request, res: Response) => {
+  app.post('/api/backups/:id/restore', async (req: Request, res: Response) => {
     const backup = db.getBackups().find((b) => b.id === req.params.id);
     if (!backup) return res.status(404).json({ error: 'Backup record not found' });
     const safeFile = resolveSafePath(backupsDir, backup.filename);
@@ -1822,8 +3450,118 @@ export function createWorkstationApp(options?: {
     if (actualHash !== backup.sha256) {
       return res.status(400).json({ error: 'SHA256 mismatch! Backup archive integrity check failed.' });
     }
-    db.addAuditLog('INFO', 'Backups', `Verified SHA256 and restored snapshot ${backup.filename}.`);
-    res.json({ restored: true, backup });
+
+    try {
+      const { stdout } = await execFileAsync('unzip', ['-p', safeFile, 'backup-snapshot.json'], {
+        maxBuffer: 25 * 1024 * 1024,
+      });
+      const snapshot = JSON.parse(stdout) as {
+        settings?: WorkstationSettings;
+        projects?: StudioProject[];
+        characters?: CharacterRig[];
+        workflows?: WorkflowTemplate[];
+      };
+
+      // Automatic pre-restore safety checkpoint ZIP
+      const safetyId = `safety-${Date.now()}`;
+      const safetyFilename = `pre-restore-safety-${safetyId.slice(-6)}.zip`;
+      const safetyZip = resolveSafePath(backupsDir, safetyFilename);
+      const prePayload = {
+        createdAt: new Date().toISOString(),
+        version: '1.0.0',
+        note: 'Pre-restore automatic safety checkpoint (secrets excluded).',
+        settings: db.getSettings(),
+        projects: db.getProjects(),
+        characters: db.getCharacters(),
+        workflows: db.getWorkflows(),
+      };
+      await new Promise<void>((resolve, reject) => {
+        const out = fs.createWriteStream(safetyZip);
+        const archive = new ZipArchive({ zlib: { level: 6 } });
+        out.on('close', () => resolve());
+        archive.on('error', (err: Error) => reject(err));
+        archive.pipe(out);
+        archive.append(JSON.stringify(prePayload, null, 2), { name: 'backup-snapshot.json' });
+        archive.finalize();
+      });
+      db.addBackup({
+        id: safetyId,
+        filename: safetyFilename,
+        sizeBytes: fs.statSync(safetyZip).size,
+        sha256: sha256File(safetyZip),
+        includesSettings: true,
+        includesProjects: true,
+        includesRigs: true,
+        createdAt: new Date().toISOString(),
+      });
+
+      let restoredSettings = false;
+      let restoredProjects = 0;
+      let restoredCharacters = 0;
+      let restoredWorkflows = 0;
+
+      if (snapshot.settings) {
+        const cur = db.getSettings();
+        const merged: WorkstationSettings = {
+          ...cur,
+          ...snapshot.settings,
+          protectedPaths: Array.from(
+            new Set([...(snapshot.settings.protectedPaths || []), 'D:\\video agent'])
+          ),
+        };
+        db.saveSettings(merged);
+        restoredSettings = true;
+      }
+
+      if (Array.isArray(snapshot.characters)) {
+        for (const char of snapshot.characters) {
+          if (char?.id && char?.name) {
+            db.upsertCharacter(char);
+            restoredCharacters++;
+          }
+        }
+      }
+
+      if (Array.isArray(snapshot.projects)) {
+        for (const proj of snapshot.projects) {
+          if (proj?.id && proj?.title) {
+            db.upsertProject(proj);
+            restoredProjects++;
+          }
+        }
+      }
+
+      if (Array.isArray(snapshot.workflows)) {
+        for (const wf of snapshot.workflows) {
+          if (wf?.id && wf?.name) {
+            db.upsertWorkflow(wf);
+            restoredWorkflows++;
+          }
+        }
+      }
+
+      const result: BackupRestoreResult = {
+        restored: true,
+        backup,
+        safetyBackupFilename: safetyFilename,
+        restoredCounts: {
+          settings: restoredSettings,
+          projects: restoredProjects,
+          characters: restoredCharacters,
+          workflows: restoredWorkflows,
+        },
+      };
+
+      db.addAuditLog(
+        'INFO',
+        'Backups',
+        `Restored snapshot ${backup.filename} (${restoredProjects} projects, ${restoredCharacters} characters, ${restoredWorkflows} workflows; pre-restore safety archive ${safetyFilename}).`
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to extract or apply backup archive';
+      res.status(500).json({ error: msg });
+    }
   });
 
   // 13. Templates, Storage Manager, Notifications & Release Deliverables

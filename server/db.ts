@@ -272,12 +272,9 @@ export class WorkstationDB {
       }
     }
 
-    const voiceCount = (this.db.prepare('SELECT COUNT(*) as c FROM voices').get() as { c: number }).c;
-    if (voiceCount === 0) {
-      const stmt = this.db.prepare('INSERT INTO voices (id, payload) VALUES (?, ?)');
-      for (const v of INITIAL_VOICES) {
-        stmt.run(v.id, JSON.stringify(v));
-      }
+    const voiceStmt = this.db.prepare('INSERT OR IGNORE INTO voices (id, payload) VALUES (?, ?)');
+    for (const v of INITIAL_VOICES) {
+      voiceStmt.run(v.id, JSON.stringify(v));
     }
 
     const wfCount = (this.db.prepare('SELECT COUNT(*) as c FROM workflows').get() as { c: number }).c;
@@ -741,6 +738,11 @@ export class WorkstationDB {
       .prepare('SELECT payload FROM sound_library')
       .all()
       .map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+  upsertSoundEffect(sfx: SoundEffectItem): void {
+    this.db
+      .prepare('INSERT INTO sound_library (id, payload) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload')
+      .run(sfx.id, JSON.stringify(sfx));
   }
 
   getBrainMemory(scope?: string): BrainMemoryItem[] {

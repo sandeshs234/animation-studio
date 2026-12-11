@@ -47,6 +47,7 @@ import {
   AssetRecord,
   AuditLogEntry,
   BackupRecord,
+  BackupRestoreResult,
   BrainMemoryItem,
   CharacterRig,
   DownloadJob,
@@ -66,8 +67,10 @@ import {
   StudioProject,
   TaskQueueJob,
   TaskRoutingRule,
+  UpdateCheckReport,
   VersionHistoryEntry,
   VoiceProfile,
+  WorkflowRunResult,
   WorkflowTemplate,
   WorkstationSettings,
 } from './types/workstation';
@@ -603,6 +606,8 @@ export default function App() {
               <ModelLibrary
                 models={data.models}
                 modelsDir={settings.modelsDir}
+                offlineMode={settings.offlineMode}
+                onRefresh={refreshAll}
                 onDownload={async (id, force) => {
                   await apiRequest(`/api/models/${id}/download`, {
                     method: 'POST',
@@ -687,6 +692,8 @@ export default function App() {
                 environments={data.environments}
                 assets={data.assets}
                 activeProject={activeProject}
+                offlineMode={settings.offlineMode}
+                onRefresh={refreshAll}
                 onApplyEnvironment={async (env) => {
                   if (!activeProject) return;
                   const nextScenes = activeProject.scenes.map((sc, i) =>
@@ -732,6 +739,7 @@ export default function App() {
                 projects={data.projects}
                 assets={data.assets}
                 environments={data.environments}
+                soundLibrary={data.soundLibrary}
                 activeProjectId={activeProject?.id || null}
                 onSelectProject={(id) => setActiveProjectId(id)}
                 forcedTab={studioForcedTab}
@@ -773,6 +781,9 @@ export default function App() {
             {activeNav === 'character-library' && (
               <CharacterLibraryView
                 characters={data.characters}
+                assets={data.assets}
+                voices={data.voices}
+                offlineMode={settings.offlineMode}
                 activeProject={activeProject}
                 onOpenFactory={(charId) => {
                   setFocusCharId(charId);
@@ -790,11 +801,18 @@ export default function App() {
                   });
                   await refreshAll();
                 }}
+                onRefresh={refreshAll}
               />
             )}
 
             {activeNav === 'voice-audio' && (
-              <VoiceAudioStudioView voices={data.voices} soundLibrary={data.soundLibrary} />
+              <VoiceAudioStudioView
+                voices={data.voices}
+                soundLibrary={data.soundLibrary}
+                activeProject={activeProject}
+                offlineMode={settings.offlineMode}
+                onRefresh={refreshAll}
+              />
             )}
 
             {activeNav === 'projects' && (
@@ -886,13 +904,18 @@ export default function App() {
             {activeNav === 'workflows' && (
               <WorkflowsBuilderView
                 workflows={data.workflows}
+                projects={data.projects}
                 onSaveWorkflow={async (wf) => {
                   await apiRequest('/api/workflows', { method: 'POST', body: JSON.stringify(wf) });
                   await refreshAll();
                 }}
-                onRunWorkflow={async (id) => {
-                  await apiRequest(`/api/workflows/${id}/run`, { method: 'POST' });
+                onRunWorkflow={async (id, projectId) => {
+                  const res = await apiRequest<WorkflowRunResult>(`/api/workflows/${id}/run`, {
+                    method: 'POST',
+                    body: JSON.stringify({ projectId }),
+                  });
                   await refreshAll();
+                  return res;
                 }}
               />
             )}
@@ -975,6 +998,17 @@ export default function App() {
                   await apiRequest(`/api/apps/${id}/rollback`, { method: 'POST' });
                   await refreshAll();
                 }}
+                onUpdate={async (id) => {
+                  await apiRequest(`/api/apps/${id}/update`, { method: 'POST' });
+                  await refreshAll();
+                }}
+                onCheckUpdates={async () => {
+                  const res = await apiRequest<{ report: UpdateCheckReport }>('/api/updates/check', {
+                    method: 'POST',
+                  });
+                  await refreshAll();
+                  return res.report;
+                }}
               />
             )}
 
@@ -989,8 +1023,11 @@ export default function App() {
                   await refreshAll();
                 }}
                 onRestoreBackup={async (id) => {
-                  await apiRequest(`/api/backups/${id}/restore`, { method: 'POST' });
+                  const res = await apiRequest<BackupRestoreResult>(`/api/backups/${id}/restore`, {
+                    method: 'POST',
+                  });
                   await refreshAll();
+                  return res;
                 }}
               />
             )}

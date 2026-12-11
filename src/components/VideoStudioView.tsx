@@ -6,18 +6,24 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Download,
+  ExternalLink,
   Film,
+  Globe,
   LayoutGrid,
+  Mic,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Save,
   Scissors,
+  Search,
   ShieldCheck,
   Sparkles,
   Subtitles,
+  Trash2,
   Trees,
   Video,
 } from 'lucide-react';
@@ -27,6 +33,11 @@ import {
   CharacterRig,
   EnvironmentPreset,
   ProjectCreditEntry,
+  ProjectPublishPack,
+  ResearchDossier,
+  RhubarbMouthCue,
+  SoundEffectItem,
+  StoryAssetPackResult,
   StudioProject,
   StudioScene,
   VoiceProfile,
@@ -38,8 +49,9 @@ export type StudioTabId =
   | 'story'
   | 'storyboard'
   | 'environments'
-  | 'post'
+  | 'research'
   | 'editor'
+  | 'post'
   | 'qc';
 
 interface VideoStudioViewProps {
@@ -48,6 +60,7 @@ interface VideoStudioViewProps {
   projects: StudioProject[];
   assets?: AssetRecord[];
   environments?: EnvironmentPreset[];
+  soundLibrary?: SoundEffectItem[];
   activeProjectId?: string | null;
   onSelectProject?: (id: string) => void;
   forcedTab?: StudioTabId;
@@ -89,6 +102,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   projects,
   assets = [],
   environments = [],
+  soundLibrary = [],
   activeProjectId = null,
   onSelectProject,
   forcedTab,
@@ -135,6 +149,18 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [creditsText, setCreditsText] = useState('');
   const [swapFromId, setSwapFromId] = useState('');
   const [swapToId, setSwapToId] = useState('');
+  const [fetchingPack, setFetchingPack] = useState(false);
+  const [autoCasting, setAutoCasting] = useState(false);
+  const [researchQuery, setResearchQuery] = useState('');
+  const [researching, setResearching] = useState(false);
+  const [researchDossier, setResearchDossier] = useState<ResearchDossier | null>(null);
+  const [syncingLipsync, setSyncingLipsync] = useState(false);
+  const [mouthCuesCount, setMouthCuesCount] = useState<number | null>(null);
+  const [lipsyncEngine, setLipsyncEngine] = useState<string | null>(null);
+  const [publishPack, setPublishPack] = useState<ProjectPublishPack | null>(null);
+  const [loadingPack, setLoadingPack] = useState(false);
+  const [copiedPack, setCopiedPack] = useState(false);
+  const [polishingKey, setPolishingKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (forcedTab) {
@@ -142,6 +168,16 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       if (projects.length > 0) setViewMode('workspace');
     }
   }, [forcedTab, projects.length]);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    if (studioTab === 'post') {
+      void handleLoadCredits();
+      void handleLoadPublishPack();
+    } else if (studioTab === 'qc') {
+      void handleLoadCredits();
+    }
+  }, [studioTab, activeProject?.id]);
 
   useEffect(() => {
     if (activeProjectId) {
@@ -225,6 +261,106 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     setActiveProject({ ...activeProject, scenes: nextScenes });
   };
 
+  const handleAddScene = () => {
+    if (!activeProject) return;
+    const idx = activeProject.scenes.length;
+    const prev = activeProject.scenes[idx - 1];
+    const newScene: StudioScene = {
+      id: `scene-${Date.now()}-${idx + 1}`,
+      index: idx + 1,
+      title: `Scene ${idx + 1}: New Story Beat`,
+      durationSec: 6,
+      background: prev?.background || environments[0]?.name || 'Himalayan Village Courtyard',
+      location: prev?.location || 'Village Courtyard',
+      timeOfDay: prev?.timeOfDay || 'morning',
+      lighting: prev?.lighting || 'Warm morning daylight',
+      props: prev?.props || ['Prayer flags', 'Wooden bench'],
+      shotType: 'medium',
+      transition: 'crossfade',
+      camera: 'medium',
+      characterIds: prev?.characterIds?.length ? [...prev.characterIds] : activeProject.characterIds.slice(0, 2),
+      action: 'talk',
+      expression: 'happy',
+      dialogue:
+        activeProject.language === 'english'
+          ? 'Look friends, every small act of kindness builds our village!'
+          : 'हेर साथीहरू, सानो सहयोगले नै हाम्रो गाउँ सुन्दर बन्छ!',
+      narration: activeProject.moralLesson,
+      language: activeProject.language === 'english' ? 'english' : 'nepali',
+      sfx: soundLibrary[0]?.name || 'Gentle breeze',
+      ambience: 'Himalayan valley birdsong',
+      phonemes: [
+        { timeSec: 0, viseme: 'M' },
+        { timeSec: 1.5, viseme: 'A' },
+        { timeSec: 3.0, viseme: 'O' },
+        { timeSec: 4.5, viseme: 'E' },
+        { timeSec: 5.5, viseme: 'REST' },
+      ],
+    };
+    const nextScenes = [...activeProject.scenes, newScene];
+    setActiveProject({ ...activeProject, scenes: nextScenes });
+    setSelectedSceneIdx(nextScenes.length - 1);
+    setStatusNotice(`Added Scene ${newScene.index}. Click Save Edits to persist.`);
+  };
+
+  const handleDuplicateScene = (idx: number) => {
+    if (!activeProject) return;
+    const target = activeProject.scenes[idx];
+    if (!target) return;
+    const clone: StudioScene = {
+      ...target,
+      id: `scene-${Date.now()}-copy`,
+      title: `${target.title} (Copy)`,
+      characterIds: [...target.characterIds],
+      props: [...target.props],
+      phonemes: target.phonemes.map((p) => ({ ...p })),
+    };
+    const copy = [...activeProject.scenes];
+    copy.splice(idx + 1, 0, clone);
+    const reindexed = copy.map((s, i) => ({ ...s, index: i + 1 }));
+    setActiveProject({ ...activeProject, scenes: reindexed });
+    setSelectedSceneIdx(idx + 1);
+    setStatusNotice(`Duplicated Scene ${target.index}. Click Save Edits to persist.`);
+  };
+
+  const handleDeleteScene = (idx: number) => {
+    if (!activeProject || activeProject.scenes.length <= 1) return;
+    const filtered = activeProject.scenes
+      .filter((_, i) => i !== idx)
+      .map((s, i) => ({ ...s, index: i + 1 }));
+    setActiveProject({ ...activeProject, scenes: filtered });
+    setSelectedSceneIdx(Math.max(0, Math.min(selectedSceneIdx, filtered.length - 1)));
+    setStatusNotice('Removed scene. Click Save Edits to persist.');
+  };
+
+  const handlePolishScene = async (
+    sceneId: string,
+    mode: 'nepali' | 'english' | 'bilingual' | 'kid_friendly'
+  ) => {
+    if (!activeProject) return;
+    const key = `${sceneId}:${mode}`;
+    setPolishingKey(key);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<{ project: StudioProject; providerName: string; liveLlmUsed: boolean }>(
+        `/api/studio/projects/${activeProject.id}/scenes/${sceneId}/polish`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ mode }),
+        }
+      );
+      setActiveProject(res.project);
+      setStatusNotice(
+        `AI Polished scene (${mode}) via ${res.providerName}${res.liveLlmUsed ? ' [Live LLM]' : ' [Offline Brain]'}.`
+      );
+      await onRefresh?.();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Scene polish failed');
+    } finally {
+      setPolishingKey(null);
+    }
+  };
+
   const handleRunContinuity = async () => {
     if (!activeProject) return;
     setCheckingContinuity(true);
@@ -252,6 +388,107 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     );
     setCreditsReport(res.credits);
     setCreditsText(res.textReport);
+  };
+
+  const handleLoadPublishPack = async () => {
+    if (!activeProject) return;
+    setLoadingPack(true);
+    try {
+      const res = await apiRequest<{ pack: ProjectPublishPack }>(
+        `/api/studio/projects/${activeProject.id}/publish-pack`
+      );
+      setPublishPack(res.pack);
+    } finally {
+      setLoadingPack(false);
+    }
+  };
+
+  const handleTranscribeSync = async () => {
+    if (!activeProject) return;
+    setSyncingLipsync(true);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<{
+        project: StudioProject;
+        mouthCues: RhubarbMouthCue[];
+        engineUsed: string;
+      }>(`/api/studio/projects/${activeProject.id}/transcribe-sync`, { method: 'POST' });
+      setActiveProject(res.project);
+      setMouthCuesCount(res.mouthCues.length);
+      setLipsyncEngine(res.engineUsed);
+      setStatusNotice(
+        `Auto-aligned ${res.project.subtitles.length} bilingual subtitle cue(s) and ${res.mouthCues.length} Rhubarb lip-sync shape(s).`
+      );
+      await onRefresh?.();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Subtitle auto-alignment failed');
+    } finally {
+      setSyncingLipsync(false);
+    }
+  };
+
+  const handleFetchStoryPack = async (scope: 'characters' | 'backgrounds' | 'all') => {
+    if (!activeProject) return;
+    setFetchingPack(true);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<StoryAssetPackResult>(
+        `/api/studio/projects/${activeProject.id}/fetch-story-pack`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ scope, includeVoiceover: scope === 'all' }),
+        }
+      );
+      setActiveProject(res.project);
+      setStatusNotice(
+        `Story Auto-Fetch (${scope}): added ${res.addedCharacters.length} new char(s) & ${res.addedBackgroundAssets.length} new background(s), linked ${res.reusedCharactersCount + res.addedCharacters.length} cast & ${res.reusedBackgroundsCount + res.addedBackgroundAssets.length} backdrops.`
+      );
+      await onRefresh?.();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Failed to fetch story cast/backgrounds');
+    } finally {
+      setFetchingPack(false);
+    }
+  };
+
+  const handleAutoCastVoices = async () => {
+    if (!activeProject) return;
+    setAutoCasting(true);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<{ updatedCharacters: CharacterRig[]; durationSec: number }>(
+        `/api/studio/projects/${activeProject.id}/auto-cast`,
+        { method: 'POST' }
+      );
+      setStatusNotice(
+        `Auto-Cast assigned natural ${activeProject.language} voices to ${res.updatedCharacters.length} character(s) & built ${res.durationSec}s narration WAV.`
+      );
+      await onRefresh?.();
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Auto-cast failed');
+    } finally {
+      setAutoCasting(false);
+    }
+  };
+
+  const handleRunStoryResearch = async (overrideQuery?: string) => {
+    setResearching(true);
+    setRenderError(null);
+    try {
+      const res = await apiRequest<ResearchDossier>('/api/research/query', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: overrideQuery ?? researchQuery,
+          projectId: activeProject?.id,
+        }),
+      });
+      setResearchDossier(res);
+      if (!researchQuery) setResearchQuery(res.query);
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : 'Story research failed');
+    } finally {
+      setResearching(false);
+    }
   };
 
   const handleSwapCharacter = async () => {
@@ -532,6 +769,20 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             <Save className="w-3.5 h-3.5" /> {savingProject ? 'Saving...' : 'Save Edits'}
           </button>
           <button
+            onClick={() => void handleFetchStoryPack('all')}
+            disabled={fetchingPack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-cyan-500/40 text-cyan-400"
+          >
+            <Globe className="w-3.5 h-3.5" /> {fetchingPack ? 'Fetching Story Pack...' : 'Fetch All Story Cast & BGs'}
+          </button>
+          <button
+            onClick={() => void handleAutoCastVoices()}
+            disabled={autoCasting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+          >
+            <Mic className="w-3.5 h-3.5" /> {autoCasting ? 'Casting...' : 'Auto-Cast Nepali Voices'}
+          </button>
+          <button
             onClick={handleRender}
             disabled={rendering}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950"
@@ -548,6 +799,22 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               <Download className="w-3.5 h-3.5" /> Download MP4
             </a>
           )}
+          {activeProject.outputVideoVerticalUrl && (
+            <a
+              href={activeProject.outputVideoVerticalUrl}
+              download
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-700 text-white"
+            >
+              <Download className="w-3.5 h-3.5" /> 9:16 MP4
+            </a>
+          )}
+          <a
+            href={`/api/studio/projects/${activeProject.id}/bundle.json`}
+            download={`${activeProject.id}-bundle.json`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+          >
+            <Download className="w-3.5 h-3.5" /> Bundle (.json)
+          </a>
         </div>
       </div>
 
@@ -559,6 +826,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             { id: 'story', label: 'Story & Script Editor', icon: BookOpen },
             { id: 'storyboard', label: 'Storyboard & Director', icon: LayoutGrid },
             { id: 'environments', label: 'Environments & Props', icon: Trees },
+            { id: 'research', label: 'Story Research', icon: Search },
             { id: 'editor', label: 'Video Editor', icon: Scissors },
             { id: 'post', label: 'Subtitles & Credits', icon: Subtitles },
             { id: 'qc', label: 'Quality Control', icon: ShieldCheck },
@@ -570,7 +838,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               key={tab.id}
               onClick={() => {
                 setStudioTab(tab.id);
-                if (tab.id === 'post' || tab.id === 'qc') handleLoadCredits();
+                if (tab.id === 'post' || tab.id === 'qc') {
+                  void handleLoadCredits();
+                  if (tab.id === 'post') void handleLoadPublishPack();
+                }
+                if (tab.id === 'research' && !researchDossier) void handleRunStoryResearch('');
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg font-medium transition-colors whitespace-nowrap ${
                 studioTab === tab.id
@@ -717,11 +989,30 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Real FFmpeg MP4 Export Ready</span>
                   </div>
-                  <video
-                    src={activeProject.outputVideoUrl}
-                    controls
-                    className="w-full max-h-48 rounded-lg bg-black border border-slate-800"
-                  />
+                  <div className={`grid gap-2 ${activeProject.outputVideoVerticalUrl ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
+                    <div>
+                      {activeProject.outputVideoVerticalUrl && (
+                        <div className="text-[11px] text-slate-500 mb-1">16:9 Landscape Master</div>
+                      )}
+                      <video
+                        key={activeProject.outputVideoUrl}
+                        src={activeProject.outputVideoUrl}
+                        controls
+                        className="w-full max-h-48 rounded-lg bg-black border border-slate-800"
+                      />
+                    </div>
+                    {activeProject.outputVideoVerticalUrl && (
+                      <div>
+                        <div className="text-[11px] text-slate-500 mb-1">9:16 Vertical Shorts</div>
+                        <video
+                          key={activeProject.outputVideoVerticalUrl}
+                          src={activeProject.outputVideoVerticalUrl}
+                          controls
+                          className="w-full max-h-48 rounded-lg bg-black border border-slate-800"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -777,10 +1068,51 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                       </select>
                     </div>
                   </div>
+                  <div>
+                    <label className="block mb-1 text-slate-500">Scene Cast</label>
+                    <div className="flex flex-wrap gap-1">
+                      {characters.map((ch) => {
+                        const inScene = currentScene.characterIds.includes(ch.id);
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => {
+                              const nextIds = inScene
+                                ? currentScene.characterIds.filter((x) => x !== ch.id)
+                                : [...currentScene.characterIds, ch.id];
+                              updateCurrentScene({ characterIds: nextIds });
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] ${
+                              inScene
+                                ? 'ws-accent-bg text-slate-950 font-semibold border-transparent'
+                                : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {ch.name.split(' ')[0]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block mb-1 text-slate-500">SFX Track</label>
+                    <select
+                      value={currentScene.sfx}
+                      onChange={(e) => updateCurrentScene({ sfx: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                    >
+                      {!soundLibrary.some((s) => s.name === currentScene.sfx) && (
+                        <option value={currentScene.sfx}>{currentScene.sfx}</option>
+                      )}
+                      {soundLibrary.map((sfx) => (
+                        <option key={sfx.id} value={sfx.name}>{sfx.name}</option>
+                      ))}
+                    </select>
+                  </div>
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1 text-slate-500">
                     <div><strong>Location:</strong> {currentScene.location} ({currentScene.timeOfDay})</div>
                     <div><strong>Voice:</strong> {voices[0]?.name}</div>
-                    <div><strong>SFX:</strong> {currentScene.sfx}</div>
                   </div>
                 </>
               )}
@@ -825,14 +1157,23 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-semibold">Story &amp; Dialogue Writing Room</h3>
-                <p className="text-slate-500">Edit moral theme, scene dialogue (Devanagari/English), and narration before storyboard approval.</p>
+                <p className="text-slate-500">Edit moral theme, add/duplicate scenes, use AI Brain polish/translation, and save before storyboard approval.</p>
               </div>
-              <button
-                onClick={() => saveProjectPatch({ moralLesson: activeProject.moralLesson, scenes: activeProject.scenes }, 'Updated script and rebuilt subtitle timeline.')}
-                className="px-3.5 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
-              >
-                Save Script &amp; Re-check
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddScene}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Scene
+                </button>
+                <button
+                  onClick={() => saveProjectPatch({ moralLesson: activeProject.moralLesson, scenes: activeProject.scenes }, 'Updated script and rebuilt subtitle timeline.')}
+                  className="px-3.5 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
+                >
+                  Save Script &amp; Re-check
+                </button>
+              </div>
             </div>
 
             <div>
@@ -846,10 +1187,29 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
             <div className="space-y-3">
               {activeProject.scenes.map((s, idx) => (
-                <div key={s.id} className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2">
-                  <div className="flex items-center justify-between">
+                <div key={s.id} className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold">{s.title}</span>
-                    <span className="text-slate-500 font-mono">{s.durationSec}s · {s.language}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-slate-500 font-mono">{s.durationSec}s · {s.language}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDuplicateScene(idx)}
+                        className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:border-cyan-500"
+                        title="Duplicate scene"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeProject.scenes.length <= 1}
+                        onClick={() => handleDeleteScene(idx)}
+                        className="p-1 rounded border border-slate-300 dark:border-slate-700 hover:text-rose-400 disabled:opacity-40"
+                        title="Delete scene"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                   <textarea
                     rows={2}
@@ -870,6 +1230,27 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     placeholder="Optional narrator line..."
                     className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#181B22]"
                   />
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                    <span className="text-slate-500">AI Polish / Translate:</span>
+                    {(
+                      [
+                        { id: 'kid_friendly', label: 'Kid-Friendly' },
+                        { id: 'nepali', label: 'Nepali' },
+                        { id: 'english', label: 'English' },
+                        { id: 'bilingual', label: 'Bilingual' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={polishingKey === `${s.id}:${m.id}`}
+                        onClick={() => void handlePolishScene(s.id, m.id)}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:border-cyan-500"
+                      >
+                        {polishingKey === `${s.id}:${m.id}` ? 'Polishing...' : m.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -983,7 +1364,23 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold">Reusable Environment &amp; Prop Presets</h3>
-              <p className="text-slate-500">Apply consistent day/night/weather scenes directly to active Scene {currentScene?.index}.</p>
+              <p className="text-slate-500">Apply consistent day/night/weather scenes directly to active Scene {currentScene?.index}, or auto-fetch missing story backgrounds.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => void handleFetchStoryPack('characters')}
+                disabled={fetchingPack}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-medium"
+              >
+                Fetch Story Characters
+              </button>
+              <button
+                onClick={() => void handleFetchStoryPack('backgrounds')}
+                disabled={fetchingPack}
+                className="px-3 py-1.5 rounded-lg ws-accent-bg text-slate-950 font-semibold"
+              >
+                {fetchingPack ? 'Fetching...' : 'Fetch Story Backgrounds'}
+              </button>
             </div>
           </div>
 
@@ -1028,75 +1425,257 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         </div>
       )}
 
-      {/* TAB 5: SUBTITLES (.SRT) & PROJECT CREDITS REPORT */}
+      {/* TAB 4B: LIVE STORY & CULTURAL RESEARCH */}
+      {studioTab === 'research' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold flex items-center gap-2">
+                <Search className="w-4 h-4 ws-accent-text" /> Story Research &amp; Cultural Fact Checker
+              </h3>
+              <p className="text-slate-500 mt-0.5">
+                Research Nepali settings, wildlife, clothing, and dialogue authenticity for "{activeProject.title}", or export your full Production Bible.
+              </p>
+            </div>
+            <a
+              href={`/api/studio/projects/${activeProject.id}/production-brief`}
+              download={`${activeProject.id}-production-brief.md`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-400 font-medium"
+            >
+              <Download className="w-3.5 h-3.5" /> Export Production Bible (.md)
+            </a>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={researchQuery}
+              onChange={(e) => setResearchQuery(e.target.value)}
+              placeholder="Enter research topic (e.g. Himalayan monal, Nepali courtyard, red fox folklore)..."
+              className="flex-1 min-w-[240px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+            />
+            <button
+              onClick={() => void handleRunStoryResearch()}
+              disabled={researching}
+              className="px-4 py-2 rounded-lg ws-accent-bg text-slate-950 font-semibold whitespace-nowrap"
+            >
+              {researching ? 'Researching...' : 'Research Topic'}
+            </button>
+            <button
+              onClick={() => void handleRunStoryResearch('')}
+              disabled={researching}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 whitespace-nowrap"
+            >
+              Auto-Research Active Story
+            </button>
+          </div>
+
+          {researchDossier && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {researchDossier.findings.map((f) => (
+                <div key={f.id} className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">{f.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {f.sourceName} · {f.liveVerified ? 'Live Wikipedia' : 'Offline Cultural Pack'}
+                      </div>
+                    </div>
+                    <a href={f.sourceUrl} target="_blank" rel="noreferrer" className="text-cyan-400 inline-flex items-center gap-1 shrink-0">
+                      Ref <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">{f.summary}</p>
+                  <div className="text-[11px] text-slate-400">Visual Cues: {f.visualCues.join(' · ')}</div>
+                  {f.dialogueSuggestions[0] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentScene) return;
+                        updateCurrentScene({ narration: f.dialogueSuggestions[0] });
+                        setStatusNotice(`Added research dialogue note to Scene ${currentScene.index}. Save Edits to persist.`);
+                      }}
+                      className="px-3 py-1 rounded border border-cyan-500/40 text-cyan-400 font-medium"
+                    >
+                      Use Suggestion in Scene {currentScene?.index}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: SUBTITLES (.SRT), RHUBARB LIP-SYNC, CREDITS & EPISODE PUBLISH PACK */}
       {studioTab === 'post' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
-          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-base font-semibold">Nepali &amp; English Subtitles (.SRT)</h3>
-              <div className="flex gap-1.5">
-                {(['bilingual', 'nepali', 'english'] as const).map((mode) => (
-                  <a
-                    key={mode}
-                    href={`/api/studio/projects/${activeProject.id}/subtitles.srt?mode=${mode}`}
-                    download={`${activeProject.id}-${mode}.srt`}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-cyan-500 capitalize"
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-semibold">Nepali &amp; English Subtitles (.SRT) &amp; Lip-Sync</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleTranscribeSync()}
+                    disabled={syncingLipsync}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold ws-accent-bg text-slate-950 whitespace-nowrap"
                   >
-                    Export {mode}.srt
+                    <RefreshCw className={`w-3 h-3 ${syncingLipsync ? 'animate-spin' : ''}`} />
+                    {syncingLipsync ? 'Aligning...' : 'Auto-Align Subtitles'}
+                  </button>
+                  <a
+                    href={`/api/studio/projects/${activeProject.id}/lipsync.json`}
+                    download={`${activeProject.id}-lipsync.json`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 text-cyan-400 hover:bg-cyan-500/10 whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3" /> Rhubarb Lip-Sync (.json)
                   </a>
+                  {(['bilingual', 'nepali', 'english'] as const).map((mode) => (
+                    <a
+                      key={mode}
+                      href={`/api/studio/projects/${activeProject.id}/subtitles.srt?mode=${mode}`}
+                      download={`${activeProject.id}-${mode}.srt`}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-cyan-500 capitalize whitespace-nowrap"
+                    >
+                      {mode}.srt
+                    </a>
+                  ))}
+                </div>
+              </div>
+
+              {mouthCuesCount !== null && (
+                <div className="p-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-emerald-400 font-mono tabular-nums">
+                  {lipsyncEngine} · {mouthCuesCount} Rhubarb mouth shapes mapped
+                </div>
+              )}
+
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 mb-1">Nepali Devanagari Font Check (Noto Sans Devanagari)</div>
+                <div className="text-sm text-cyan-400" style={{ fontFamily: "'Noto Sans Devanagari', sans-serif" }}>
+                  नमस्ते साथीहरू! पहाडको सानो लालटिन चम्किरहेको छ। (Font rendering active)
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {activeProject.subtitles.map((cue) => (
+                  <div key={cue.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317]">
+                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">{cue.startSec}s → {cue.endSec}s</div>
+                    <div className="mt-1" style={{ fontFamily: "'Noto Sans Devanagari', 'Inter', sans-serif" }}>{cue.nepaliText}</div>
+                    {cue.englishText !== cue.nepaliText && <div className="text-slate-400 mt-0.5">{cue.englishText}</div>}
+                  </div>
                 ))}
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 mb-1">Nepali Devanagari Font Check (Noto Sans Devanagari)</div>
-              <div className="text-sm text-cyan-400" style={{ fontFamily: "'Noto Sans Devanagari', sans-serif" }}>
-                नमस्ते साथीहरू! पहाडको सानो लालटिन चम्किरहेको छ। (Font rendering active)
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold">Project Asset Credits &amp; License Report</h3>
+                <button onClick={handleLoadCredits} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 whitespace-nowrap">
+                  Refresh Report
+                </button>
               </div>
-            </div>
 
-            <div className="space-y-2 max-h-72 overflow-y-auto">
-              {activeProject.subtitles.map((cue) => (
-                <div key={cue.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317]">
-                  <div className="font-mono text-[11px] text-slate-500">{cue.startSec}s → {cue.endSec}s</div>
-                  <div className="mt-1" style={{ fontFamily: "'Noto Sans Devanagari', 'Inter', sans-serif" }}>{cue.nepaliText}</div>
-                  {cue.englishText !== cue.nepaliText && <div className="text-slate-400 mt-0.5">{cue.englishText}</div>}
-                </div>
-              ))}
+              <div className="space-y-2">
+                {creditsReport.map((c) => (
+                  <div key={c.assetId} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-1">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>{c.title}</span>
+                      <span className="text-emerald-500">{c.licenseName}</span>
+                    </div>
+                    <div className="text-slate-500">Author: {c.author} · Commercial use: {c.commercialUse}</div>
+                    <div className="text-slate-400">{c.attributionText}</div>
+                  </div>
+                ))}
+                {creditsReport.length === 0 && (
+                  <div className="text-slate-500">No external assets attached to this project yet.</div>
+                )}
+              </div>
+
+              {creditsText && (
+                <textarea
+                  readOnly
+                  rows={4}
+                  value={creditsText}
+                  className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] font-mono text-[11px]"
+                />
+              )}
             </div>
           </div>
 
-          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Project Asset Credits &amp; License Report</h3>
-              <button onClick={handleLoadCredits} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700">
-                Refresh Report
-              </button>
+          {/* Episode Publish Packager & Custom 16:9 Cover Thumbnail */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold">Episode Publish Packager &amp; 16:9 Cover Thumbnail</h3>
+                <p className="text-slate-500">
+                  Ready-to-upload YouTube / Shorts metadata, timed scene chapters, license attributions, and scalable 1280×720 SVG cover art.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadPublishPack()}
+                  disabled={loadingPack}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 whitespace-nowrap"
+                >
+                  {loadingPack ? 'Generating...' : 'Refresh Publish Pack'}
+                </button>
+                <a
+                  href={`/api/studio/projects/${activeProject.id}/thumbnail.svg`}
+                  download={`${activeProject.id}-cover-1280x720.svg`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold ws-accent-bg text-slate-950 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download Thumbnail (.svg)
+                </a>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              {creditsReport.map((c) => (
-                <div key={c.assetId} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] space-y-1">
-                  <div className="flex items-center justify-between font-semibold">
-                    <span>{c.title}</span>
-                    <span className="text-emerald-500">{c.licenseName}</span>
+            {publishPack && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div className="lg:col-span-5 space-y-2">
+                  <div className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950 aspect-video">
+                    <img
+                      src={`${publishPack.thumbnailSvgUrl}?t=${encodeURIComponent(activeProject.updatedAt)}`}
+                      alt={`${activeProject.title} Cover Thumbnail`}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
-                  <div className="text-slate-500">Author: {c.author} · Commercial use: {c.commercialUse}</div>
-                  <div className="text-slate-400">{c.attributionText}</div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    1280×720 SVG Poster · {publishPack.hashtags.join(' ')}
+                  </div>
                 </div>
-              ))}
-              {creditsReport.length === 0 && (
-                <div className="text-slate-500">No external assets attached to this project yet.</div>
-              )}
-            </div>
-
-            {creditsText && (
-              <textarea
-                readOnly
-                rows={4}
-                value={creditsText}
-                className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] font-mono text-[11px]"
-              />
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">16:9 YouTube Episode Title</div>
+                      <div className="font-semibold mt-0.5">{publishPack.youtubeTitle}</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">9:16 Shorts / Reels Title</div>
+                      <div className="font-semibold mt-0.5">{publishPack.shortsTitle}</div>
+                    </div>
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={6}
+                    value={publishPack.description}
+                    className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] font-mono text-[11px]"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(publishPack.description);
+                        setCopiedPack(true);
+                        setTimeout(() => setCopiedPack(false), 1800);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-cyan-500 whitespace-nowrap"
+                    >
+                      {copiedPack ? 'Copied Description & Chapters' : 'Copy Description & Chapters'}
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -1116,6 +1695,13 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               <span className="font-mono tabular-nums text-slate-500">
                 Total Runtime: {activeProject.scenes.reduce((s, sc) => s + sc.durationSec, 0)}s
               </span>
+              <button
+                type="button"
+                onClick={handleAddScene}
+                className="inline-flex items-center gap-1 px-3 py-1.5 font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Scene
+              </button>
               <button
                 onClick={() => saveProjectPatch({ scenes: activeProject.scenes }, 'Saved timeline trim & reorder changes.')}
                 className="px-3.5 py-1.5 font-semibold rounded-lg ws-accent-bg text-slate-950"
@@ -1202,6 +1788,23 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     title="Move scene later"
                   >
                     <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDuplicateScene(idx)}
+                    className="p-1.5 rounded border border-slate-700"
+                    title="Duplicate scene"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={activeProject.scenes.length <= 1}
+                    onClick={() => handleDeleteScene(idx)}
+                    className="p-1.5 rounded border border-slate-700 hover:text-rose-400 disabled:opacity-40"
+                    title="Delete scene"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>

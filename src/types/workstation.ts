@@ -309,6 +309,7 @@ export interface SoundEffectItem {
   durationSec: number;
   frequencyHz: number;
   localReady: boolean;
+  audioUrl?: string;
 }
 
 export interface EnvironmentPreset {
@@ -540,7 +541,13 @@ export interface StudioProject {
   progress: number;
   plannerSource: string;
   outputVideoUrl: string | null;
+  outputVideoVerticalUrl?: string | null;
   outputVideoPath: string | null;
+  audioMix?: {
+    dialoguePct: number;
+    ambiencePct: number;
+    musicPct: number;
+  };
   continuityVerified: boolean;
   createdAt: string;
   updatedAt: string;
@@ -651,3 +658,197 @@ export interface StorageSummary {
   duplicateAssetsDetected: number;
   folders: StorageFolderStat[];
 }
+
+export interface OnlineCharacterCandidate {
+  id: string;
+  name: string;
+  description: string;
+  species: 'human' | 'animal' | 'bird';
+  sourceAdapter: 'Openclipart' | 'SVG Repo' | 'Wikimedia Commons' | 'Studio Vector Pack';
+  sourceUrl: string;
+  imageUrl: string;
+  previewDataUrl: string;
+  format: 'svg' | 'png';
+  author: string;
+  licenseName: string;
+  commercialUse: CommercialPermission;
+  quarantined: boolean;
+  tags: string[];
+  outfit: string;
+}
+
+export interface OnlineBackgroundCandidate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  timeOfDay: 'morning' | 'afternoon' | 'evening' | 'night';
+  sourceAdapter: 'Openclipart' | 'Kenney' | 'Wikimedia Commons' | 'Studio Vector Pack';
+  sourceUrl: string;
+  imageUrl: string;
+  previewDataUrl: string;
+  format: 'svg' | 'png';
+  author: string;
+  licenseName: string;
+  commercialUse: CommercialPermission;
+  quarantined: boolean;
+  tags: string[];
+  skyColor: string;
+  groundColor: string;
+  layers: string[];
+}
+
+export interface ResearchFinding {
+  id: string;
+  title: string;
+  summary: string;
+  category: 'culture' | 'character' | 'setting' | 'storycraft' | 'encyclopedia';
+  visualCues: string[];
+  dialogueSuggestions: string[];
+  sourceName: string;
+  sourceUrl: string;
+  liveVerified: boolean;
+}
+
+export interface ResearchDossier {
+  query: string;
+  liveSource: boolean;
+  findings: ResearchFinding[];
+  recommendedKeywords: string[];
+  generatedAt: string;
+}
+
+export interface TtsSynthesisResult {
+  audioUrl: string;
+  filename: string;
+  voiceId: string;
+  voiceName: string;
+  language: 'nepali' | 'english';
+  emotion: 'warm' | 'cheerful' | 'calm' | 'excited' | 'storyteller';
+  durationSec: number;
+  phoneticText: string;
+  syllableCount: number;
+  recommendedSceneSec: number;
+  paceWarning: string | null;
+  engineUsed: string;
+  visemes: StudioScene['phonemes'];
+  sizeBytes: number;
+}
+
+export interface StoryAssetPackResult {
+  project: StudioProject;
+  detectedCharacterQueries: string[];
+  detectedBackgroundQueries: string[];
+  addedCharacters: CharacterRig[];
+  addedBackgroundAssets: AssetRecord[];
+  reusedCharactersCount: number;
+  reusedBackgroundsCount: number;
+  voiceoverGenerated: boolean;
+}
+
+export interface OnlineModelCandidate {
+  id: string;
+  name: string;
+  category: ModelCategory;
+  architecture: string;
+  parameterSize: string;
+  quantization: string;
+  downloadSizeMb: number;
+  minRamGb: number;
+  minVramGb: number;
+  engine: string;
+  license: string;
+  sourceUrl: string;
+  description: string;
+  fit4Gb: boolean;
+  tags: string[];
+  sourceName: 'HuggingFace Hub' | 'Ollama Registry' | 'Curated Workstation Catalog';
+}
+
+export interface OnlineAudioCandidate {
+  id: string;
+  name: string;
+  category: SoundEffectItem['category'];
+  description: string;
+  sourceAdapter: 'Wikimedia Commons' | 'Freesound CC0 Pack' | 'Workstation Foley Synth';
+  sourceUrl: string;
+  audioUrl: string;
+  author: string;
+  licenseName: string;
+  commercialUse: CommercialPermission;
+  quarantined: boolean;
+  durationSec: number;
+  frequencyHz: number;
+  tags: string[];
+}
+
+export interface RhubarbMouthCue {
+  start: number;
+  end: number;
+  value: 'X' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+  sceneId: string;
+  speaker: string;
+}
+
+export interface ProjectPublishPack {
+  projectId: string;
+  youtubeTitle: string;
+  shortsTitle: string;
+  description: string;
+  chapters: Array<{ timecode: string; label: string }>;
+  hashtags: string[];
+  creditsSummary: string;
+  thumbnailSvgUrl: string;
+  lipsyncJsonUrl: string;
+}
+
+export interface BrainGenerateResult {
+  taskRole: TaskRoutingRule['taskRole'];
+  providerName: string;
+  modelUsed: string;
+  liveLlmUsed: boolean;
+  latencyMs: number;
+  memoryRulesApplied: number;
+  output: string;
+}
+
+export interface BackupRestoreResult {
+  restored: boolean;
+  backup: BackupRecord;
+  safetyBackupFilename?: string;
+  restoredCounts: {
+    settings: boolean;
+    projects: number;
+    characters: number;
+    workflows: number;
+  };
+}
+
+export interface UpdateCheckReport {
+  checkedAt: string;
+  offlineMode: boolean;
+  workstationVersion: string;
+  updatesAvailableCount: number;
+  compatibleCount: number;
+  items: Array<{
+    appId: string;
+    name: string;
+    installedVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+    compatibility: string;
+    healthStatus: string;
+  }>;
+}
+
+export interface WorkflowRunResult {
+  workflow: WorkflowTemplate;
+  task: TaskQueueJob;
+  tasks: TaskQueueJob[];
+  projectId: string | null;
+  projectTitle: string | null;
+  summary: string;
+  stepOutputs: string[];
+}
+
+
