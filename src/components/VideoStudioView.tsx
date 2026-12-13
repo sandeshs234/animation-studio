@@ -43,6 +43,7 @@ import {
   VoiceProfile,
 } from '../types/workstation';
 import { PuppetPreview } from './PuppetPreview';
+import { AnimatorStageCanvas } from './AnimatorStageCanvas';
 
 export type StudioTabId =
   | 'stage'
@@ -128,7 +129,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [language, setLanguage] = useState<'nepali' | 'english' | 'bilingual'>('bilingual');
   const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | 'both'>('16:9');
   const [targetDurationSec, setTargetDurationSec] = useState(20);
-  const [animationStyle] = useState('2D Reusable Puppet Rig');
+  const [animationStyle, setAnimationStyle] = useState('2D Reusable Puppet Rig');
+  const [stageMode, setStageMode] = useState<'preview' | 'keyframe_editor'>('preview');
   const [selectedCharIds, setSelectedCharIds] = useState<string[]>(() => characters.slice(0, 2).map((c) => c.id));
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>(() =>
     assets.filter((a) => a.status === 'downloaded' && !a.quarantined).slice(0, 3).map((a) => a.id)
@@ -711,9 +713,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-              <div className="text-xs text-slate-500">
-                Style: {animationStyle} · Runs 100% offline with 0 GB Diffusion VRAM required
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-500">Rig Engine:</span>
+                <select
+                  value={animationStyle}
+                  onChange={(e) => setAnimationStyle(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                >
+                  <option value="2D Reusable Puppet Rig">2D Layered Cartoon Rig</option>
+                  <option value="Stickman Pro (2-Bone IK + Smears)">Stickman Pro (2-Bone IK + Smears)</option>
+                </select>
               </div>
               <button
                 type="submit"
@@ -956,32 +966,93 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             </div>
 
             <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-4 space-y-3">
-              {sceneChar && currentScene && (
-                <PuppetPreview
-                  character={sceneChar}
-                  action={currentScene.action}
-                  expression={currentScene.expression}
-                  viseme={currentViseme}
-                  camera={currentScene.camera}
-                  backgroundName={currentScene.background}
-                  dialogue={currentScene.dialogue}
-                  playing={playing}
-                  aspectRatio={activeProject.aspectRatio}
-                />
-              )}
-
-              <div className="flex items-center justify-between">
-                <button
-                  onClick={() => setPlaying((p) => !p)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
-                >
-                  {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  {playing ? 'Pause Puppet Preview' : 'Play Lip-Sync Preview'}
-                </button>
-                <div className="text-xs font-mono tabular-nums text-slate-500">
-                  Progress: {activeProject.progress}% · Continuity {activeProject.continuityVerified ? 'Verified' : `${activeProject.continuityIssues.length} issues`}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#111317] border border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setStageMode('preview')}
+                    className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap ${
+                      stageMode === 'preview' ? 'ws-accent-bg text-slate-950 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
+                    Lip-Sync &amp; Stage Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStageMode('keyframe_editor')}
+                    className={`px-2.5 py-1 rounded-md font-medium whitespace-nowrap ${
+                      stageMode === 'keyframe_editor' ? 'ws-accent-bg text-slate-950 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
+                    IK Keyframe &amp; Stickman Dope Sheet
+                  </button>
                 </div>
+                {currentScene?.keyframes?.length ? (
+                  <span className="font-mono text-[11px] text-cyan-400">
+                    {currentScene.keyframes.length} keys · {currentScene.fps || 12}fps
+                  </span>
+                ) : null}
               </div>
+
+              {stageMode === 'keyframe_editor' && sceneChar && currentScene ? (
+                <AnimatorStageCanvas
+                  character={sceneChar}
+                  activeProject={activeProject}
+                  activeScene={currentScene}
+                  onSaveCharacter={async (charPatch) => {
+                    await apiRequest('/api/characters', {
+                      method: 'POST',
+                      body: JSON.stringify(charPatch),
+                    });
+                    await onRefresh?.();
+                  }}
+                  onSaveSceneAnimation={async (projectId, sceneId, payload) => {
+                    const res = await apiRequest<{ project: StudioProject }>(
+                      `/api/studio/projects/${projectId}/scenes/${sceneId}/animation`,
+                      {
+                        method: 'PUT',
+                        body: JSON.stringify(payload),
+                      }
+                    );
+                    setActiveProject(res.project);
+                    setStatusNotice(`Saved ${payload.keyframes.length} keyframes to Scene ${currentScene.index}.`);
+                    await onRefresh?.();
+                  }}
+                />
+              ) : (
+                <>
+                  {sceneChar && currentScene && (
+                    <PuppetPreview
+                      character={sceneChar}
+                      action={currentScene.action}
+                      expression={currentScene.expression}
+                      viseme={currentViseme}
+                      camera={currentScene.camera}
+                      backgroundName={currentScene.background}
+                      dialogue={currentScene.dialogue}
+                      playing={playing}
+                      aspectRatio={activeProject.aspectRatio}
+                      keyframes={currentScene.keyframes}
+                      fps={currentScene.fps}
+                      exposureHold={currentScene.exposureHold}
+                      propAttachment={currentScene.propAttachment}
+                    />
+                  )}
+
+                  <div className="flex items-center justify-between">
+                    <button
+                      onClick={() => setPlaying((p) => !p)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                    >
+                      {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      {playing ? 'Pause Puppet Preview' : 'Play Lip-Sync Preview'}
+                    </button>
+                    <div className="text-xs font-mono tabular-nums text-slate-500">
+                      Progress: {activeProject.progress}% · Continuity {activeProject.continuityVerified ? 'Verified' : `${activeProject.continuityIssues.length} issues`}
+                    </div>
+                  </div>
+                </>
+              )}
 
               {activeProject.outputVideoUrl && (
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">

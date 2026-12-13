@@ -4,6 +4,7 @@ import {
   Archive,
   Bell,
   BookOpen,
+  Bot,
   Boxes,
   Brain,
   Clapperboard,
@@ -46,6 +47,7 @@ import {
   AppCatalogItem,
   AssetRecord,
   AuditLogEntry,
+  AutonomousProductionRun,
   BackupRecord,
   BackupRestoreResult,
   BrainMemoryItem,
@@ -82,6 +84,7 @@ import { ModelLibrary } from './components/ModelLibrary';
 import { AIBrainView } from './components/AIBrainView';
 import { AssetDiscoveryView } from './components/AssetDiscoveryView';
 import { StudioTabId, VideoStudioView } from './components/VideoStudioView';
+import { AutoBuilderView } from './components/AutoBuilderView';
 import { AnimationWorkspaceView, VoiceAudioStudioView } from './components/AnimationVoiceViews';
 import {
   DownloadsView,
@@ -138,6 +141,7 @@ interface BootstrapPayload {
   notifications: NotificationItem[];
   auditLogs: AuditLogEntry[];
   releaseArtifacts: ReleaseArtifact[];
+  autonomousRuns?: AutonomousProductionRun[];
 }
 
 const NAV_GROUPS: Array<{
@@ -162,6 +166,7 @@ const NAV_GROUPS: Array<{
   {
     title: 'CREATIVE PRODUCTION',
     items: [
+      { id: 'auto-builder', label: 'Auto Builder · AI Director', icon: Bot },
       { id: 'video-studio', label: 'Video Production Studio', icon: Film },
       { id: 'story-editor', label: 'Story and Script Editor', icon: BookOpen },
       { id: 'storyboard-director', label: 'Storyboard and AI Director', icon: LayoutGrid },
@@ -353,6 +358,7 @@ export default function App() {
   const currentTitle =
     NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === activeNav)?.label || 'Home Dashboard';
   const portableZip = data.releaseArtifacts.find((r) => r.filename === 'Local-AI-Workstation-Portable.zip');
+  const oneClickInstaller = data.releaseArtifacts.find((r) => r.filename === 'Local-AI-Workstation-Setup.cmd');
   const studioForcedTab = STUDIO_NAV_TO_TAB[activeNav];
 
   return (
@@ -474,11 +480,25 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {oneClickInstaller && (
+              <a
+                href={oneClickInstaller.downloadUrl}
+                download={oneClickInstaller.filename}
+                className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950 whitespace-nowrap"
+                title="Download 1-Click Windows 10/11 Setup (.cmd)"
+              >
+                <Download className="w-3.5 h-3.5" /> 1-Click PC Setup
+              </a>
+            )}
             {portableZip && (
               <a
                 href={portableZip.downloadUrl}
                 download={portableZip.filename}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950 whitespace-nowrap"
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap ${
+                  oneClickInstaller
+                    ? 'border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#1F242D]'
+                    : 'ws-accent-bg text-slate-950'
+                }`}
               >
                 <Download className="w-3.5 h-3.5" /> Portable ZIP
               </a>
@@ -732,6 +752,19 @@ export default function App() {
               />
             )}
 
+            {activeNav === 'auto-builder' && (
+              <AutoBuilderView
+                runs={data.autonomousRuns || []}
+                telemetry={telemetry}
+                settings={settings}
+                onRefresh={refreshAll}
+                onOpenProjectInStudio={(pid) => {
+                  setActiveProjectId(pid);
+                  navigate('video-studio');
+                }}
+              />
+            )}
+
             {studioForcedTab && (
               <VideoStudioView
                 characters={data.characters}
@@ -771,10 +804,12 @@ export default function App() {
                 characters={data.characters}
                 voices={data.voices}
                 assets={data.assets}
+                activeProject={activeProject}
                 onSaveCharacter={async (c) => {
                   await apiRequest('/api/characters', { method: 'POST', body: JSON.stringify(c) });
                   await refreshAll();
                 }}
+                onRefresh={refreshAll}
               />
             )}
 
@@ -1129,19 +1164,30 @@ export default function App() {
                 </div>
               </div>
 
-              {portableZip && (
+              {(oneClickInstaller || portableZip) && (
                 <div className="p-3 rounded-lg border border-cyan-500/30 bg-cyan-500/5 space-y-2">
-                  <div className="font-semibold">Windows Portable Release</div>
+                  <div className="font-semibold">Windows 10/11 1-Click Installer</div>
                   <div className="text-slate-500 font-mono tabular-nums">
-                    {formatBytes(portableZip.sizeBytes)} · SHA256 verified
+                    {portableZip ? `${formatBytes(portableZip.sizeBytes)} · SHA256 verified` : 'Ready'}
                   </div>
-                  <a
-                    href={portableZip.downloadUrl}
-                    download={portableZip.filename}
-                    className="block text-center py-1.5 rounded-md font-semibold ws-accent-bg text-slate-950"
-                  >
-                    Download Portable ZIP
-                  </a>
+                  {oneClickInstaller && (
+                    <a
+                      href={oneClickInstaller.downloadUrl}
+                      download={oneClickInstaller.filename}
+                      className="block text-center py-1.5 rounded-md font-semibold ws-accent-bg text-slate-950"
+                    >
+                      Download 1-Click PC Installer
+                    </a>
+                  )}
+                  {portableZip && (
+                    <a
+                      href={portableZip.downloadUrl}
+                      download={portableZip.filename}
+                      className="block text-center py-1.5 rounded-md font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#1F242D]"
+                    >
+                      Download Portable ZIP
+                    </a>
+                  )}
                 </div>
               )}
             </aside>

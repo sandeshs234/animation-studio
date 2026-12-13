@@ -25,14 +25,17 @@ import {
   VoiceProfile,
 } from '../types/workstation';
 import { PuppetPreview } from './PuppetPreview';
+import { AnimatorStageCanvas } from './AnimatorStageCanvas';
 
 interface AnimationWorkspaceProps {
   characters: CharacterRig[];
   voices: VoiceProfile[];
   assets?: AssetRecord[];
+  activeProject?: StudioProject | null;
   mode?: 'factory' | 'workspace';
   focusCharacterId?: string | null;
   onSaveCharacter: (c: Partial<CharacterRig>) => Promise<void>;
+  onRefresh?: () => Promise<void>;
 }
 
 const VIEW_LABELS: Array<{ key: keyof CharacterRig['views']; label: string }> = [
@@ -48,12 +51,19 @@ export const AnimationWorkspaceView: React.FC<AnimationWorkspaceProps> = ({
   characters,
   voices,
   assets = [],
+  activeProject = null,
   mode = 'workspace',
   focusCharacterId = null,
   onSaveCharacter,
+  onRefresh,
 }) => {
   const [selected, setSelected] = useState<CharacterRig>(
     () => characters.find((c) => c.id === focusCharacterId) || characters[0]
+  );
+  const [workbenchTab, setWorkbenchTab] = useState<'ik_stage' | 'puppet_test'>(() =>
+    mode === 'workspace' || (characters.find((c) => c.id === focusCharacterId) || characters[0])?.species === 'stickman'
+      ? 'ik_stage'
+      : 'puppet_test'
   );
   const [action, setAction] = useState<StudioScene['action']>('wave');
   const [expression, setExpression] = useState<StudioScene['expression']>('happy');
@@ -87,18 +97,20 @@ export const AnimationWorkspaceView: React.FC<AnimationWorkspaceProps> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isStickman = newSpecies === 'stickman';
     await onSaveCharacter({
       name: newName,
       species: newSpecies,
+      rigStyle: isStickman ? 'stickman_pro' : 'puppet_2d',
       ageAppearance: newAge,
       personality: newPersonality,
-      outfit: newOutfit,
+      outfit: isStickman ? 'Articulated Stickman Pro vector skeleton' : newOutfit,
       voiceId: newVoice,
       palette: {
         primary: newPrimary,
-        secondary: '#F59E0B',
-        skinOrFur: newSpecies === 'animal' ? '#92400E' : '#E8B89A',
-        accent: '#10B981',
+        secondary: isStickman ? '#F43F5E' : '#F59E0B',
+        skinOrFur: isStickman ? newPrimary : newSpecies === 'animal' ? '#92400E' : '#E8B89A',
+        accent: '#06B6D4',
       },
     });
     setShowNew(false);
@@ -168,7 +180,8 @@ export const AnimationWorkspaceView: React.FC<AnimationWorkspaceProps> = ({
             <input required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Character Name" className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent" />
             <div className="grid grid-cols-2 gap-2">
               <select value={newSpecies} onChange={(e) => setNewSpecies(e.target.value as CharacterRig['species'])} className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent">
-                <option value="human">Human</option>
+                <option value="stickman">Stickman Pro (2-Bone IK)</option>
+                <option value="human">Human Puppet 2D</option>
                 <option value="animal">Animal</option>
                 <option value="bird">Bird</option>
               </select>
@@ -240,13 +253,50 @@ export const AnimationWorkspaceView: React.FC<AnimationWorkspaceProps> = ({
                 </div>
               </div>
 
-              <PuppetPreview
-                character={selected}
-                action={action}
-                expression={expression}
-                viseme={viseme}
-                playing={true}
-              />
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 text-xs w-fit">
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchTab('ik_stage')}
+                  className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${
+                    workbenchTab === 'ik_stage' ? 'ws-accent-bg text-slate-950 font-semibold' : 'text-slate-500'
+                  }`}
+                >
+                  2D &amp; Stickman Keyframe Stage (IK + Onion Skin)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchTab('puppet_test')}
+                  className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${
+                    workbenchTab === 'puppet_test' ? 'ws-accent-bg text-slate-950 font-semibold' : 'text-slate-500'
+                  }`}
+                >
+                  Puppet Action &amp; Mouth Viseme Tester
+                </button>
+              </div>
+
+              {workbenchTab === 'ik_stage' ? (
+                <AnimatorStageCanvas
+                  character={selected}
+                  activeProject={activeProject}
+                  activeScene={activeProject?.scenes[0] || null}
+                  onSaveCharacter={onSaveCharacter}
+                  onSaveSceneAnimation={async (projectId, sceneId, payload) => {
+                    await apiRequest(`/api/studio/projects/${projectId}/scenes/${sceneId}/animation`, {
+                      method: 'PUT',
+                      body: JSON.stringify(payload),
+                    });
+                    await onRefresh?.();
+                  }}
+                />
+              ) : (
+                <PuppetPreview
+                  character={selected}
+                  action={action}
+                  expression={expression}
+                  viseme={viseme}
+                  playing={true}
+                />
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div>

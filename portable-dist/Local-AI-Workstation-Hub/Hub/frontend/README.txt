@@ -1,0 +1,1 @@
+Run `npm run build` from source root and copy `dist/` contents here before launching desktop shell.

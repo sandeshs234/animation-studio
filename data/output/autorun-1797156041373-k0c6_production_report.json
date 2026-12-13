@@ -1,0 +1,84 @@
+{
+  "runId": "autorun-1797156041373-k0c6",
+  "title": "Muna, Raju & Bhalu Dai: The Lost Nest Adventure",
+  "qcReport": {
+    "passed": true,
+    "scorePct": 100,
+    "checkedAt": "2026-12-13T10:00:54.736Z",
+    "checks": [
+      {
+        "name": "Character Consistency & Cast Presence",
+        "passed": true,
+        "severity": "info",
+        "details": "6 character rig(s) locked cleanly across all 4 scenes."
+      },
+      {
+        "name": "Speaker Attribution & Lip-Sync Audio Alignment",
+        "passed": true,
+        "severity": "info",
+        "details": "Verified speaker-locked dialogue turns and WAV RMS viseme envelopes across 4 scene audio tracks."
+      },
+      {
+        "name": "Cinematography Shot Variety & Multi-Environment Transitions",
+        "passed": true,
+        "severity": "info",
+        "details": "Applied 4 distinct camera shot styles across 4 environments."
+      },
+      {
+        "name": "Animated Motion Variance Check (No Frozen Slideshows)",
+        "passed": true,
+        "severity": "info",
+        "details": "All scenes verified animated (pixel delta min=10.85).",
+        "repairedSceneIds": []
+      },
+      {
+        "name": "Audio Level & Clipping Check",
+        "passed": true,
+        "severity": "info",
+        "details": "Audio peak=0.367, avg RMS=-19 dB, clipping=none."
+      },
+      {
+        "name": "FFprobe Container, H.264 Video & AAC Audio Streams",
+        "passed": true,
+        "severity": "info",
+        "details": "16:9=1920x1080 (24s, h264/aac) · 9:16=1080x1920 (24s, h264/aac)"
+      }
+    ],
+    "unrepairableWarnings": [
+      "Muna (मुना): Back-turn walk uses 3/4 turnaround approximation (back view not drawn).",
+      "Raju (राजु): Back-turn walk uses 3/4 turnaround approximation (back view not drawn).",
+      "Bhalu Dai (भालु दाइ): Back-turn walk uses 3/4 turnaround approximation (back view not drawn)."
+    ],
+    "ffprobe16x9": {
+      "width": 1920,
+      "height": 1080,
+      "durationSec": 24,
+      "videoCodec": "h264",
+      "audioCodec": "aac",
+      "nbFrames": 288
+    },
+    "ffprobe9x16": {
+      "width": 1080,
+      "height": 1920,
+      "durationSec": 24,
+      "videoCodec": "h264",
+      "audioCodec": "aac",
+      "nbFrames": 288
+    },
+    "audioStats": {
+      "peakLevel": 0.367,
+      "rmsDb": -19,
+      "clippingDetected": false
+    }
+  },
+  "deliverables": {
+    "video16x9Url": "/api/output/autorun-1797156041373-k0c6_16x9.mp4",
+    "video9x16Url": "/api/output/autorun-1797156041373-k0c6_9x16.mp4",
+    "srtUrl": "/api/output/autorun-1797156041373-k0c6_subtitles.srt",
+    "scriptJsonUrl": "/api/autobuilder/runs/autorun-1797156041373-k0c6/export/script",
+    "dialogueSheetUrl": "/api/autobuilder/runs/autorun-1797156041373-k0c6/export/dialogue-sheet",
+    "storyboardJsonUrl": "/api/autobuilder/runs/autorun-1797156041373-k0c6/export/storyboard",
+    "productionReportUrl": "/api/autobuilder/runs/autorun-1797156041373-k0c6/export/production-report",
+    "assetManifestUrl": "/api/autobuilder/runs/autorun-1797156041373-k0c6/export/asset-manifest"
+  }
+}

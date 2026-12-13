@@ -1,7 +1,7 @@
 # Installation Guide
 
-## Portable Installation
-Extract the ZIP anywhere on Drive D: (recommended: `D:\AI-Workstation-Hub`) and run `START-WORKSTATION.bat`.
+## 1-Click Windows Installation
+Run `INSTALL-WORKSTATION.bat` inside the extracted folder (or double-click `Local-AI-Workstation-Setup.cmd`). It verifies Node.js 22+ and FFmpeg (installing portable runtimes into `Runtime\` if missing), creates Desktop/Start Menu shortcuts, registers Windows Apps & Features uninstaller, and launches `http://127.0.0.1:8765`.
 
-## Standard Installer (Windows Build)
-Compile `Hub/desktop/installer/Local-AI-Workstation-Setup.iss` using Inno Setup 6 on Windows 11 after running `npm run build` and `cargo tauri build`.
+## Native .exe Compiler (Optional)
+Run `Hub\desktop\installer\BUILD-WINDOWS-EXE.bat` on Windows to compile a standalone `Local-AI-Workstation-Setup.exe`.

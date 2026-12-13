@@ -6,6 +6,7 @@ import {
   AppCatalogItem,
   AssetRecord,
   AuditLogEntry,
+  AutonomousProductionRun,
   BackupRecord,
   BrainMemoryItem,
   CharacterRig,
@@ -221,6 +222,19 @@ export class WorkstationDB {
         .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
         .run(3, 'project_revisions_and_templates', new Date().toISOString());
     }
+
+    if (!applied.has(4)) {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS autonomous_runs (
+          id TEXT PRIMARY KEY,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      this.db
+        .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+        .run(4, 'autonomous_production_runs', new Date().toISOString());
+    }
   }
 
   private seedDefaults(): void {
@@ -232,12 +246,9 @@ export class WorkstationDB {
       this.saveSettings(DEFAULT_SETTINGS);
     }
 
-    const appCount = (this.db.prepare('SELECT COUNT(*) as c FROM apps').get() as { c: number }).c;
-    if (appCount === 0) {
-      const stmt = this.db.prepare('INSERT INTO apps (id, payload) VALUES (?, ?)');
-      for (const app of INITIAL_APP_CATALOG) {
-        stmt.run(app.id, JSON.stringify(app));
-      }
+    const appStmt = this.db.prepare('INSERT OR IGNORE INTO apps (id, payload) VALUES (?, ?)');
+    for (const app of INITIAL_APP_CATALOG) {
+      appStmt.run(app.id, JSON.stringify(app));
     }
 
     const modelCount = (this.db.prepare('SELECT COUNT(*) as c FROM models').get() as { c: number }).c;
@@ -264,12 +275,9 @@ export class WorkstationDB {
       }
     }
 
-    const charCount = (this.db.prepare('SELECT COUNT(*) as c FROM characters').get() as { c: number }).c;
-    if (charCount === 0) {
-      const stmt = this.db.prepare('INSERT INTO characters (id, payload) VALUES (?, ?)');
-      for (const c of INITIAL_CHARACTER_RIGS) {
-        stmt.run(c.id, JSON.stringify(c));
-      }
+    const charStmt = this.db.prepare('INSERT OR IGNORE INTO characters (id, payload) VALUES (?, ?)');
+    for (const c of INITIAL_CHARACTER_RIGS) {
+      charStmt.run(c.id, JSON.stringify(c));
     }
 
     const voiceStmt = this.db.prepare('INSERT OR IGNORE INTO voices (id, payload) VALUES (?, ?)');
@@ -901,5 +909,29 @@ export class WorkstationDB {
       .prepare('INSERT INTO audit_logs (id, timestamp, level, category, message) VALUES (?, ?, ?, ?, ?)')
       .run(entry.id, entry.timestamp, entry.level, entry.category, entry.message);
     return entry;
+  }
+
+  // Autonomous Production Runs
+  getAutonomousRuns(): AutonomousProductionRun[] {
+    return this.db
+      .prepare('SELECT payload FROM autonomous_runs ORDER BY updated_at DESC LIMIT 40')
+      .all()
+      .map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+  getAutonomousRun(id: string): AutonomousProductionRun | null {
+    const row = this.db
+      .prepare('SELECT payload FROM autonomous_runs WHERE id = ?')
+      .get(id) as { payload: string } | undefined;
+    return row ? JSON.parse(row.payload) : null;
+  }
+  upsertAutonomousRun(run: AutonomousProductionRun): void {
+    this.db
+      .prepare(
+        'INSERT INTO autonomous_runs (id, updated_at, payload) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload'
+      )
+      .run(run.id, run.updatedAt, JSON.stringify(run));
+  }
+  deleteAutonomousRun(id: string): void {
+    this.db.prepare('DELETE FROM autonomous_runs WHERE id = ?').run(id);
   }
 }

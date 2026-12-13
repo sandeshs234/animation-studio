@@ -563,9 +563,9 @@ export const HelpDiagnosticsView: React.FC<{
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">Downloadable Windows 11 Release Packages</h2>
+            <h2 className="text-base font-semibold">1-Click PC Installer &amp; Windows Release Packages</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Extract <code className="font-mono">Local-AI-Workstation-Portable.zip</code> to <code className="font-mono">D:\AI-Workstation-Hub</code> and double-click <code className="font-mono">START-WORKSTATION.bat</code>.
+              Download <code className="font-mono">Local-AI-Workstation-Setup.cmd</code> and double-click for 1-click install, or extract <code className="font-mono">Local-AI-Workstation-Portable.zip</code> to <code className="font-mono">D:\AI-Workstation-Hub</code> and run <code className="font-mono">INSTALL-WORKSTATION.bat</code>.
             </p>
           </div>
           <button
@@ -581,11 +581,11 @@ export const HelpDiagnosticsView: React.FC<{
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#1F242D]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${building ? 'animate-spin' : ''}`} />
-            {building ? 'Packaging...' : 'Rebuild Portable Release'}
+            {building ? 'Packaging...' : 'Rebuild Installer Packages'}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {releaseArtifacts.map((art) => (
             <div key={art.filename} className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] flex flex-col justify-between gap-3">
               <div>
@@ -610,7 +610,7 @@ export const HelpDiagnosticsView: React.FC<{
         </div>
 
         <div className="p-3 rounded-lg bg-slate-100 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-          <strong>Windows Installer (.exe) Note:</strong> Because this build server runs on Linux, <code className="font-mono">Local-AI-Workstation-Setup.exe</code> cannot be compiled natively here. Complete Tauri 2 (<code className="font-mono">Hub/desktop/src-tauri</code>) and Inno Setup (<code className="font-mono">Hub/desktop/installer/Local-AI-Workstation-Setup.iss</code>) build scripts are bundled inside the Portable ZIP and Source archive.
+          <strong>Offline &amp; EXE Setup Notes:</strong> <code className="font-mono">INSTALL-WORKSTATION.bat</code> automatically provisions Node.js 22 and FFmpeg into <code className="font-mono">Runtime\</code>, registers Desktop/Start Menu shortcuts and Windows Apps &amp; Features uninstaller, and runs the full-stack production server locally. To compile a signed <code className="font-mono">.exe</code> on Windows, run <code className="font-mono">Hub\desktop\installer\BUILD-WINDOWS-EXE.bat</code>.
         </div>
       </section>
 

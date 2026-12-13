@@ -1,16 +1,26 @@
 {
   "product": "Local AI Workstation Hub",
   "version": "1.0.0",
-  "generatedAt": "2026-12-11T12:36:13.883Z",
-  "windowsInstallerNote": "Local-AI-Workstation-Setup.exe is not precompiled on Linux; reproducible Inno Setup (.iss) and Tauri 2 build scripts are included inside Hub/desktop/.",
+  "generatedAt": "2026-12-13T10:24:35.062Z",
+  "oneClickInstallerNote": "Double-click Local-AI-Workstation-Setup.cmd (online 1-click PC install) or extract Local-AI-Workstation-Portable.zip and run INSTALL-WORKSTATION.bat. Run Hub/desktop/installer/BUILD-WINDOWS-EXE.bat on Windows to compile Setup.exe.",
   "artifacts": [
     {
-      "name": "Portable Edition (Windows 11)",
+      "name": "1-Click PC Installer (Windows 10/11)",
+      "filename": "Local-AI-Workstation-Setup.cmd",
+      "description": "Double-click bootstrapper that downloads & SHA256-verifies the full app, installs Node.js 22 + FFmpeg if missing, creates Desktop/Start Menu shortcuts, and launches the studio.",
+      "sizeBytes": 14687,
+      "sha256": "1db4379043e54226ac0acf7abcee27253ff1f157c063c096d0968b438f6f69ca",
+      "generatedAt": "2026-12-13T10:24:35.062Z",
+      "downloadUrl": "/api/release/one-click-installer",
+      "available": true
+    },
+    {
+      "name": "Full-Stack Portable Edition (Windows 11)",
       "filename": "Local-AI-Workstation-Portable.zip",
-      "description": "Complete portable D:\\AI-Workstation-Hub directory layout, START/STOP batch launchers, Python FastAPI backend, Tauri 2 config, Inno Setup script, and all 13 documentation guides.",
-      "sizeBytes": 1748966,
-      "sha256": "727773feeab0048c72f386eb1e6237fa9dc49d01cdc02a42d9f638972d12f1cd",
-      "generatedAt": "2026-12-11T12:36:13.883Z",
+      "description": "Standalone full-stack server.mjs + dist UI + INSTALL-WORKSTATION.bat 1-click setup + START/STOP/UNINSTALL scripts + Inno Setup .iss + docs.",
+      "sizeBytes": 4990760,
+      "sha256": "37e1ee684fa139e6175dbf9bb27016ca9e261b72bee1501d4a7e9a7eb4340daf",
+      "generatedAt": "2026-12-13T10:24:35.062Z",
       "downloadUrl": "/api/release/download/Local-AI-Workstation-Portable.zip",
       "available": true
     },
@@ -18,9 +28,9 @@
       "name": "Complete Source Code Archive",
       "filename": "Local-AI-Workstation-Source.zip",
       "description": "Full React + TypeScript + Express + SQLite + Python FastAPI + automated test suite source archive.",
-      "sizeBytes": 482068,
-      "sha256": "c4a05f3b31a98eee210879b5022a499b35043c95f514c00229af3ab1fbb8fee9",
-      "generatedAt": "2026-12-11T12:36:13.883Z",
+      "sizeBytes": 650311,
+      "sha256": "8f6f2168acf1b2accffe8bebec50dc229eb080d04e999ab87f225075f694104a",
+      "generatedAt": "2026-12-13T10:24:35.062Z",
       "downloadUrl": "/api/release/download/Local-AI-Workstation-Source.zip",
       "available": true
     },
@@ -29,8 +39,8 @@
       "filename": "SHA256SUMS.txt",
       "description": "Cryptographic SHA256 verification file for release packages.",
       "sizeBytes": 198,
-      "sha256": "501b869b638706e0782015d78f7899d08976a0bfc4e534b02d67bfebb0de765a",
-      "generatedAt": "2026-12-11T12:36:13.883Z",
+      "sha256": "c9dc6f37d287e03b72c71a67c74b0406dfa857450a10fadc243c457ecbb19f0d",
+      "generatedAt": "2026-12-13T10:24:35.062Z",
       "downloadUrl": "/api/release/download/SHA256SUMS.txt",
       "available": true
     }

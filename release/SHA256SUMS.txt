@@ -1,2 +1,2 @@
-727773feeab0048c72f386eb1e6237fa9dc49d01cdc02a42d9f638972d12f1cd  Local-AI-Workstation-Portable.zip
-c4a05f3b31a98eee210879b5022a499b35043c95f514c00229af3ab1fbb8fee9  Local-AI-Workstation-Source.zip
+37e1ee684fa139e6175dbf9bb27016ca9e261b72bee1501d4a7e9a7eb4340daf  Local-AI-Workstation-Portable.zip
+8f6f2168acf1b2accffe8bebec50dc229eb080d04e999ab87f225075f694104a  Local-AI-Workstation-Source.zip

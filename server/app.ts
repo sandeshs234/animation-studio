@@ -6,7 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   AIProvider,
+  AnimationKeyframe,
   AssetRecord,
+  AutoSquashStretchConfig,
+  AutonomousProductionRun,
   BackupRecord,
   BackupRestoreResult,
   BrainMemoryItem,
@@ -14,13 +17,16 @@ import {
   DownloadJob,
   EnvironmentPreset,
   ModelItem,
+  MotionPathConfig,
   OnlineAudioCandidate,
   OnlineBackgroundCandidate,
   OnlineCharacterCandidate,
   OnlineModelCandidate,
+  ProAnimationPresetId,
   ProjectRevision,
   ReleaseArtifact,
   SoundEffectItem,
+  StickmanStyleConfig,
   StorageSummary,
   StudioProject,
   TaskQueueJob,
@@ -30,6 +36,13 @@ import {
   WorkflowTemplate,
   WorkstationSettings,
 } from '../src/types/workstation.js';
+import {
+  ANIMATION_TEMPLATE_LIBRARY,
+  DEFAULT_STICKMAN_CONFIG,
+  extractIkFootPlantCurve,
+  generateProPresetKeyframes,
+  getDefaultSkeletonPose,
+} from '../src/lib/skeletonEngine.js';
 import {
   classifyLicenseCommercial,
   expandAssetQuery,
@@ -56,7 +69,7 @@ import {
   getHardwareTelemetry,
   getTelemetryHistory,
 } from './hardware.js';
-import { buildPortableRelease } from './portable-builder.js';
+import { buildOneClickInstallerScript, buildPortableRelease } from './portable-builder.js';
 import {
   isProtectedSystemPath,
   maskSecret,
@@ -83,6 +96,14 @@ import {
   runContinuityCheck,
   testProviderConnection,
 } from './studio-engine.js';
+import {
+  createInitialAutonomousRun,
+  executeAutonomousProductionPipeline,
+} from './director/orchestrator.js';
+import {
+  inspectProductionPreflight,
+  installDependencyInCatalog,
+} from './director/preflight.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -290,6 +311,7 @@ export function createWorkstationApp(options?: {
       notifications: db.getNotifications(),
       auditLogs: db.getAuditLogs(),
       releaseArtifacts: getReleaseArtifacts(),
+      autonomousRuns: db.getAutonomousRuns(),
     });
   });
 
@@ -2505,17 +2527,22 @@ export function createWorkstationApp(options?: {
     const assetIds = Array.isArray(body.assetIds) ? body.assetIds : [];
     const linkedAssets = allAssets.filter((a) => assetIds.includes(a.id));
 
+    const isStickman = body.species === 'stickman' || body.rigStyle === 'stickman_pro';
     const draftChar: Partial<CharacterRig> = {
       ...body,
       views: body.views || {
         front: true,
         threeQuarter: true,
-        side: false,
-        back: false,
+        side: isStickman,
+        back: isStickman,
         closeUp: true,
         expressionSheet: true,
       },
-      parts: body.parts || ['Head', 'Torso', 'Left Arm', 'Right Arm', 'Legs', 'Eyes', 'Mouth', 'Outfit'],
+      parts:
+        body.parts ||
+        (isStickman
+          ? ['Head', 'Chest', 'Hip', 'Shoulders', 'Elbows', 'Hands', 'Knees', 'Feet', 'Scarf', 'Prop Socket']
+          : ['Head', 'Torso', 'Left Arm', 'Right Arm', 'Legs', 'Eyes', 'Mouth', 'Outfit']),
       expressions: body.expressions || ['happy', 'curious', 'surprised', 'calm', 'excited'],
       visemes: body.visemes || ['REST', 'A', 'E', 'I', 'O', 'U', 'M'],
     };
@@ -2525,21 +2552,24 @@ export function createWorkstationApp(options?: {
       id: body.id || `rig-${Date.now()}`,
       name: body.name.trim(),
       species: body.species || 'human',
-      role: body.role || 'Supporting character',
+      rigStyle: body.rigStyle || (isStickman ? 'stickman_pro' : 'puppet_2d'),
+      stickmanConfig: body.stickmanConfig || (isStickman ? { ...DEFAULT_STICKMAN_CONFIG } : undefined),
+      defaultPose: body.defaultPose || getDefaultSkeletonPose(body.species || 'human'),
+      role: body.role || (isStickman ? '2-Bone IK Stickman Animator Rig' : 'Supporting character'),
       ageAppearance: body.ageAppearance || 'Young character',
       personality: body.personality || 'Curious, kind, expressive',
-      proportions: body.proportions || '2D balanced cartoon proportions',
+      proportions: body.proportions || (isStickman ? '13-joint articulated stickman skeleton' : '2D balanced cartoon proportions'),
       hairStyle: body.hairStyle || 'Clean stylized silhouette',
       accessories: Array.isArray(body.accessories) ? body.accessories : [],
       heightScale: typeof body.heightScale === 'number' ? body.heightScale : 1.0,
       speakingStyle: body.speakingStyle || 'Warm, clear storytelling voice',
       palette: body.palette || {
-        primary: '#06B6D4',
-        secondary: '#F59E0B',
-        skinOrFur: '#E8B89A',
-        accent: '#10B981',
+        primary: isStickman ? '#0F172A' : '#06B6D4',
+        secondary: isStickman ? '#F43F5E' : '#F59E0B',
+        skinOrFur: isStickman ? '#0F172A' : '#E8B89A',
+        accent: '#06B6D4',
       },
-      outfit: body.outfit || 'Traditional bright tunic',
+      outfit: body.outfit || (isStickman ? 'Vector ink stickman rig' : 'Traditional bright tunic'),
       voiceId: body.voiceId || 'voice-ne-muna',
       language: body.language || 'bilingual',
       actions: body.actions || ['talk', 'walk', 'wave', 'jump', 'sit', 'dance', 'turn'],
@@ -2556,6 +2586,49 @@ export function createWorkstationApp(options?: {
     db.upsertCharacter(char);
     db.addAuditLog('INFO', 'Animation', `Saved Character Factory rig "${char.name}" (${char.readiness.overallPct}% ready).`);
     res.json({ character: char, characters: db.getCharacters() });
+  });
+
+  app.get('/api/animation/templates', (req: Request, res: Response) => {
+    const rawFloor = Number(req.query.groundY);
+    const floorY = Number.isFinite(rawFloor) ? Math.max(120, Math.min(215, rawFloor)) : 174;
+    const templates = ANIMATION_TEMPLATE_LIBRARY.map((tpl) => {
+      const keyframes = generateProPresetKeyframes(tpl.id, undefined, floorY);
+      const footPlantCurve = extractIkFootPlantCurve(keyframes, floorY);
+      return {
+        ...tpl,
+        floorY,
+        keyframesCount: keyframes.length,
+        plantedFramesL: footPlantCurve.filter((p) => p.footLPlanted).length,
+        plantedFramesR: footPlantCurve.filter((p) => p.footRPlanted).length,
+        flightFrames: footPlantCurve.filter(
+          (p) => !p.footLPlanted && !p.footRPlanted && p.footLLiftPx > 2 && p.footRLiftPx > 2
+        ).length,
+        footPlantCurve,
+      };
+    });
+    res.json({ floorY, templates });
+  });
+
+  app.post('/api/animation/pose-sequence', (req: Request, res: Response) => {
+    const presetRaw = String(req.body?.preset || 'stickman_combo') as ProAnimationPresetId;
+    const preset: ProAnimationPresetId = ANIMATION_TEMPLATE_LIBRARY.some((t) => t.id === presetRaw)
+      ? presetRaw
+      : 'stickman_combo';
+    const rig = req.body?.rigId ? db.getCharacters().find((c) => c.id === String(req.body.rigId)) : undefined;
+    const rawFloor = Number(req.body?.groundY);
+    const floorY = Number.isFinite(rawFloor) ? Math.max(120, Math.min(215, rawFloor)) : undefined;
+    const keyframes = generateProPresetKeyframes(preset, rig?.defaultPose, floorY);
+    const footPlantCurve = extractIkFootPlantCurve(
+      keyframes,
+      floorY ?? (rig?.defaultPose ? Math.max(rig.defaultPose.footL.y, rig.defaultPose.footR.y) : 174)
+    );
+    res.json({
+      preset,
+      rigId: rig?.id || null,
+      groundY: floorY ?? 174,
+      keyframes,
+      footPlantCurve,
+    });
   });
 
   app.post('/api/characters/:id/recalculate', (req: Request, res: Response) => {
@@ -2791,6 +2864,132 @@ export function createWorkstationApp(options?: {
       .map((c) => `- ${c.title} | Author: ${c.author} | License: ${c.licenseName} | Commercial: ${c.commercialUse} | Credit: ${c.attributionText}`)
       .join('\n');
     res.json({ projectTitle: project.title, credits, textReport });
+  });
+
+  app.put('/api/studio/projects/:id/scenes/:sceneId/animation', (req: Request, res: Response) => {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const sceneIdx = project.scenes.findIndex((s) => s.id === req.params.sceneId);
+    if (sceneIdx < 0) return res.status(404).json({ error: 'Scene not found' });
+
+    const body = req.body as {
+      keyframes?: AnimationKeyframe[];
+      fps?: 12 | 24;
+      exposureHold?: 1 | 2 | 3;
+      onionSkin?: { enabled: boolean; prevFrames: number; nextFrames: number };
+      propAttachment?: StickmanStyleConfig['weaponOrProp'];
+      groundLock?: boolean;
+      groundY?: number;
+      autoSquashStretch?: Partial<AutoSquashStretchConfig>;
+      motionPathConfig?: Partial<MotionPathConfig>;
+    };
+
+    const target = project.scenes[sceneIdx];
+    const normalizedGroundY =
+      typeof body.groundY === 'number' && Number.isFinite(body.groundY)
+        ? Math.max(120, Math.min(215, Math.round(body.groundY)))
+        : target.groundY ?? 174;
+    const prevSS: AutoSquashStretchConfig = target.autoSquashStretch || {
+      enabled: true,
+      intensity: 1.0,
+      preserveVolume: true,
+      impactSquashAmount: 0.22,
+      velocityStretchSensitivity: 1.0,
+      limbDeformRatio: 0.72,
+    };
+    const nextSS: AutoSquashStretchConfig = body.autoSquashStretch
+      ? {
+          enabled:
+            typeof body.autoSquashStretch.enabled === 'boolean'
+              ? body.autoSquashStretch.enabled
+              : prevSS.enabled,
+          intensity:
+            typeof body.autoSquashStretch.intensity === 'number' &&
+            Number.isFinite(body.autoSquashStretch.intensity)
+              ? Math.max(0.2, Math.min(2.0, Number(body.autoSquashStretch.intensity.toFixed(2))))
+              : prevSS.intensity,
+          preserveVolume:
+            typeof body.autoSquashStretch.preserveVolume === 'boolean'
+              ? body.autoSquashStretch.preserveVolume
+              : prevSS.preserveVolume,
+          impactSquashAmount:
+            typeof body.autoSquashStretch.impactSquashAmount === 'number' &&
+            Number.isFinite(body.autoSquashStretch.impactSquashAmount)
+              ? Math.max(0.05, Math.min(0.45, Number(body.autoSquashStretch.impactSquashAmount.toFixed(2))))
+              : prevSS.impactSquashAmount,
+          velocityStretchSensitivity:
+            typeof body.autoSquashStretch.velocityStretchSensitivity === 'number' &&
+            Number.isFinite(body.autoSquashStretch.velocityStretchSensitivity)
+              ? Math.max(0.2, Math.min(2.0, Number(body.autoSquashStretch.velocityStretchSensitivity.toFixed(2))))
+              : prevSS.velocityStretchSensitivity,
+          limbDeformRatio:
+            typeof body.autoSquashStretch.limbDeformRatio === 'number' &&
+            Number.isFinite(body.autoSquashStretch.limbDeformRatio)
+              ? Math.max(0.1, Math.min(1.5, Number(body.autoSquashStretch.limbDeformRatio.toFixed(2))))
+              : prevSS.limbDeformRatio,
+        }
+      : prevSS;
+
+    const prevMP: MotionPathConfig = target.motionPathConfig || {
+      showWrists: true,
+      showAnkles: true,
+      showSpacingTicks: true,
+      predictiveCurvature: 0.28,
+    };
+    const nextMP: MotionPathConfig = body.motionPathConfig
+      ? {
+          showWrists:
+            typeof body.motionPathConfig.showWrists === 'boolean'
+              ? body.motionPathConfig.showWrists
+              : prevMP.showWrists,
+          showAnkles:
+            typeof body.motionPathConfig.showAnkles === 'boolean'
+              ? body.motionPathConfig.showAnkles
+              : prevMP.showAnkles,
+          showSpacingTicks:
+            typeof body.motionPathConfig.showSpacingTicks === 'boolean'
+              ? body.motionPathConfig.showSpacingTicks
+              : prevMP.showSpacingTicks,
+          predictiveCurvature:
+            typeof body.motionPathConfig.predictiveCurvature === 'number' &&
+            Number.isFinite(body.motionPathConfig.predictiveCurvature)
+              ? Math.max(0.05, Math.min(0.75, Number(body.motionPathConfig.predictiveCurvature.toFixed(2))))
+              : prevMP.predictiveCurvature,
+        }
+      : prevMP;
+
+    project.scenes[sceneIdx] = {
+      ...target,
+      keyframes: Array.isArray(body.keyframes) ? body.keyframes : target.keyframes,
+      fps: body.fps === 24 ? 24 : 12,
+      exposureHold: body.exposureHold === 1 || body.exposureHold === 3 ? body.exposureHold : 2,
+      onionSkin: body.onionSkin || target.onionSkin || { enabled: true, prevFrames: 1, nextFrames: 1 },
+      propAttachment: body.propAttachment ?? target.propAttachment ?? 'none',
+      groundLock: typeof body.groundLock === 'boolean' ? body.groundLock : target.groundLock,
+      groundY: normalizedGroundY,
+      autoSquashStretch: nextSS,
+      motionPathConfig: nextMP,
+    };
+    project.updatedAt = new Date().toISOString();
+    db.upsertProject(project);
+
+    const rev: ProjectRevision = {
+      id: `rev-${Date.now()}`,
+      projectId: project.id,
+      projectTitle: project.title,
+      revisionNumber: db.getNextRevisionNumber(project.id),
+      summary: `Updated Scene ${target.index} Stickman/2D animation keyframes (${project.scenes[sceneIdx].keyframes?.length || 0} keys)`,
+      snapshot: project,
+      createdAt: project.updatedAt,
+    };
+    db.addProjectRevision(rev);
+    db.addAuditLog('INFO', 'Animation', `Saved keyframe timeline for "${project.title}" Scene ${target.index}.`);
+    res.json({
+      project,
+      scene: project.scenes[sceneIdx],
+      projects: db.getProjects(),
+      revisions: db.getProjectRevisions(),
+    });
   });
 
   app.post('/api/studio/projects/:id/scenes/:sceneId/polish', async (req: Request, res: Response) => {
@@ -3623,6 +3822,28 @@ export function createWorkstationApp(options?: {
     }
   });
 
+  app.get('/api/release/one-click-installer', (req: Request, res: Response) => {
+    const rawProto = ((req.headers['x-forwarded-proto'] as string) || req.protocol || 'http')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'https' ? 'https' : 'http';
+    const rawHost = ((req.headers['x-forwarded-host'] as string) || req.get('host') || '127.0.0.1:3000')
+      .split(',')[0]
+      .trim();
+    const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : '127.0.0.1:3000';
+    const origin = `${proto}://${safeHost}`;
+    const artifacts = getReleaseArtifacts();
+    const portable = artifacts.find((a) => a.filename === 'Local-AI-Workstation-Portable.zip');
+    const script = buildOneClickInstallerScript({
+      serverOrigin: origin,
+      portableZipSha256: portable?.sha256 || '',
+    });
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="Local-AI-Workstation-Setup.cmd"');
+    res.send(script);
+  });
+
   app.get('/api/release/download/:filename', (req: Request, res: Response) => {
     try {
       const safeFile = resolveSafePath(releaseDir, req.params.filename);
@@ -3631,6 +3852,281 @@ export function createWorkstationApp(options?: {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid release file' });
     }
+  });
+
+  // 14. Autonomous AI Video Production & Animation Director (Auto Builder)
+  app.get('/api/autobuilder/preflight', (_req: Request, res: Response) => {
+    res.json(inspectProductionPreflight(db, vault));
+  });
+
+  app.post('/api/autobuilder/install-tool', (req: Request, res: Response) => {
+    const id = String(req.body?.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Tool id is required.' });
+    try {
+      const item = installDependencyInCatalog({
+        db,
+        appsDataDir,
+        id,
+        requestedBy: 'Auto Builder Tool Preflight',
+      });
+      res.json({
+        installed: item,
+        preflight: inspectProductionPreflight(db, vault),
+        apps: db.getApps(),
+      });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Failed to install tool' });
+    }
+  });
+
+  app.post('/api/autobuilder/install-skill', (req: Request, res: Response) => {
+    const id = String(req.body?.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Skill id is required.' });
+    try {
+      const item = installDependencyInCatalog({
+        db,
+        appsDataDir,
+        id,
+        requestedBy: 'Auto Builder Skill Prompt',
+      });
+      res.json({
+        installed: item,
+        preflight: inspectProductionPreflight(db, vault),
+        apps: db.getApps(),
+      });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Failed to install skill' });
+    }
+  });
+
+  app.get('/api/autobuilder/runs', (_req: Request, res: Response) => {
+    res.json({ runs: db.getAutonomousRuns() });
+  });
+
+  app.get('/api/autobuilder/runs/:id', (req: Request, res: Response) => {
+    const run = db.getAutonomousRun(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Autonomous production run not found.' });
+    res.json({ run });
+  });
+
+  app.post('/api/autobuilder/runs', async (req: Request, res: Response) => {
+    const ff = detectBinary('ffmpeg');
+    if (!ff) {
+      return res.status(503).json({
+        error: 'FFmpeg tool is missing on this system. Install FFmpeg from Auto Builder preflight before exporting MP4s.',
+        preflight: inspectProductionPreflight(db, vault),
+      });
+    }
+
+    const body = req.body as {
+      title?: string;
+      inputMode?: AutonomousProductionRun['inputMode'];
+      productionMode?: AutonomousProductionRun['productionMode'];
+      userPrompt?: string;
+      storyInput?: string;
+      preferredLanguage?: AutonomousProductionRun['preferredLanguage'];
+      aspectRatio?: AutonomousProductionRun['aspectRatio'];
+      qualityPreset?: AutonomousProductionRun['qualityPreset'];
+      targetDurationSec?: number;
+      animationStyle?: string;
+      asyncExecution?: boolean;
+      stopAfterStoryboardForProControl?: boolean;
+    };
+
+    const userPrompt = String(body?.userPrompt || body?.storyInput || body?.title || '').trim();
+    if (!userPrompt) {
+      return res.status(400).json({ error: 'Provide at least a story title, story idea, complete story, or natural-language prompt.' });
+    }
+
+    const run = createInitialAutonomousRun({
+      title: String(body?.title || userPrompt.slice(0, 48) || 'Autonomous Story').trim(),
+      inputMode: body?.inputMode || (body?.storyInput && body.storyInput.length > 180 ? 'complete_story' : 'prompt'),
+      productionMode: body?.productionMode === 'pro_control' ? 'pro_control' : 'full_auto',
+      userPrompt,
+      storyInput: String(body?.storyInput || ''),
+      preferredLanguage: body?.preferredLanguage || 'bilingual',
+      aspectRatio: body?.aspectRatio || 'both',
+      qualityPreset: body?.qualityPreset || '1080p',
+      targetDurationSec: Number(body?.targetDurationSec) || 24,
+      animationStyle: String(body?.animationStyle || '2D Reusable Puppet Rig'),
+    });
+    db.upsertAutonomousRun(run);
+
+    if (body?.asyncExecution) {
+      void executeAutonomousProductionPipeline({
+        db,
+        vault,
+        outputDir,
+        runId: run.id,
+        stopAfterStoryboardForProControl: Boolean(body?.stopAfterStoryboardForProControl),
+      });
+      return res.status(202).json({ run });
+    }
+
+    const finished = await executeAutonomousProductionPipeline({
+      db,
+      vault,
+      outputDir,
+      runId: run.id,
+      stopAfterStoryboardForProControl: Boolean(body?.stopAfterStoryboardForProControl),
+    });
+    return res.status(201).json({ run: finished });
+  });
+
+  app.post('/api/autobuilder/runs/:id/control', async (req: Request, res: Response) => {
+    const run = db.getAutonomousRun(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Autonomous production run not found.' });
+    const action = String(req.body?.action || '').trim();
+    const asyncExecution = Boolean(req.body?.asyncExecution);
+    const now = new Date().toISOString();
+
+    if (action === 'pause') {
+      run.pauseRequested = true;
+      run.status = 'paused';
+      run.currentTask = 'Pause requested — checkpointing at current stage boundary.';
+      run.updatedAt = now;
+      db.upsertAutonomousRun(run);
+      return res.json({ run });
+    }
+
+    if (action === 'cancel') {
+      run.cancelRequested = true;
+      run.status = 'cancelled';
+      run.currentTask = 'Cancelled cleanly by user.';
+      run.updatedAt = now;
+      db.upsertAutonomousRun(run);
+      return res.json({ run });
+    }
+
+    if (action === 'resume' || action === 'retry') {
+      run.pauseRequested = false;
+      run.cancelRequested = false;
+      run.status = 'running';
+      if (action === 'retry') {
+        for (const st of run.stages) {
+          if (st.status === 'failed' || st.status === 'paused') st.status = 'pending';
+        }
+      }
+      run.updatedAt = now;
+      db.upsertAutonomousRun(run);
+      if (asyncExecution) {
+        void executeAutonomousProductionPipeline({ db, vault, outputDir, runId: run.id });
+        return res.status(202).json({ run });
+      }
+      const resumed = await executeAutonomousProductionPipeline({ db, vault, outputDir, runId: run.id });
+      return res.json({ run: resumed });
+    }
+
+    return res.status(400).json({ error: 'Invalid control action. Expected pause, resume, cancel, or retry.' });
+  });
+
+  app.put('/api/autobuilder/runs/:id/blueprint', (req: Request, res: Response) => {
+    const run = db.getAutonomousRun(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Autonomous production run not found.' });
+
+    const patch = req.body as {
+      title?: string;
+      moralLesson?: string;
+      sceneDirectives?: AutonomousProductionRun['sceneDirectives'];
+    };
+
+    if (patch.title) run.title = patch.title.trim();
+    if (patch.moralLesson) run.creativeStrategy.moralLesson = patch.moralLesson.trim();
+    if (Array.isArray(patch.sceneDirectives)) {
+      run.sceneDirectives = patch.sceneDirectives;
+      if (run.projectId) {
+        const proj = db.getProject(run.projectId);
+        if (proj) {
+          proj.scenes = proj.scenes.map((sc, idx) => {
+            const dir = patch.sceneDirectives![idx];
+            if (!dir) return sc;
+            const joinedDlg = dir.dialogueTurns.map((t) => t.text).join(' ');
+            return {
+              ...sc,
+              title: dir.title || sc.title,
+              dialogue: joinedDlg || sc.dialogue,
+              phonemes: buildPhonemesForText(joinedDlg || sc.dialogue, sc.durationSec),
+            };
+          });
+          proj.subtitles = buildSubtitlesForProject(proj.scenes);
+          proj.updatedAt = new Date().toISOString();
+          db.upsertProject(proj);
+        }
+      }
+    }
+    run.updatedAt = new Date().toISOString();
+    db.upsertAutonomousRun(run);
+    res.json({ run });
+  });
+
+  app.get('/api/autobuilder/runs/:id/export/:artifact', (req: Request, res: Response) => {
+    const run = db.getAutonomousRun(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Autonomous production run not found.' });
+    const artifact = req.params.artifact;
+    const project = run.projectId ? db.getProject(run.projectId) : null;
+
+    let payload: unknown;
+    let filename = `${run.id}-${artifact}.json`;
+    if (artifact === 'script') {
+      payload = {
+        title: run.title,
+        language: run.preferredLanguage,
+        creativeStrategy: run.creativeStrategy,
+        storyInput: project?.storyInput || run.storyInput,
+        scenes: project?.scenes || [],
+      };
+    } else if (artifact === 'dialogue-sheet') {
+      payload = {
+        title: run.title,
+        characters: run.characterProfiles,
+        dialogueByScene: run.sceneDirectives.map((d) => ({
+          sceneId: d.sceneId,
+          title: d.title,
+          turns: d.dialogueTurns,
+        })),
+      };
+    } else if (artifact === 'storyboard') {
+      payload = {
+        title: run.title,
+        storyboard: run.sceneDirectives.map((d) => ({
+          sceneId: d.sceneId,
+          title: d.title,
+          audienceFocus: d.audienceFocus,
+          emotionalGoal: d.emotionalGoal,
+          foregroundAction: d.foregroundAction,
+          backgroundAction: d.backgroundAction,
+          animationPrinciples: d.animationPrinciples,
+          cinematography: d.cinematography,
+          movementBeats: d.movementBeats,
+          soundPlan: d.soundPlan,
+        })),
+      };
+    } else if (artifact === 'asset-manifest') {
+      payload = {
+        title: run.title,
+        characters: run.characterProfiles,
+        assets: run.assetManifest,
+      };
+    } else if (artifact === 'production-report') {
+      payload = {
+        runId: run.id,
+        title: run.title,
+        status: run.status,
+        createdAt: run.createdAt,
+        completedAt: run.completedAt,
+        creativeStrategy: run.creativeStrategy,
+        qcReport: run.qcReport,
+        stages: run.stages,
+        deliverables: run.deliverables,
+        agentLogs: run.agentLogs,
+      };
+    } else {
+      return res.status(400).json({ error: 'Unknown export artifact type.' });
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(JSON.stringify(payload, null, 2));
   });
 
   return { app, db, vault, dataDir };

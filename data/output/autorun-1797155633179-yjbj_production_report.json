@@ -1,0 +1,84 @@
+{
+  "runId": "autorun-1797155633179-yjbj",
+  "title": "Muna, Raju, and Bhalu Dai Save the Mountain Nest",
+  "qcReport": {
+    "passed": true,
+    "scorePct": 100,
+    "checkedAt": "2026-12-13T09:54:07.502Z",
+    "checks": [
+      {
+        "name": "Character Consistency & Cast Presence",
+        "passed": true,
+        "severity": "info",
+        "details": "6 character rig(s) locked cleanly across all 4 scenes."
+      },
+      {
+        "name": "Speaker Attribution & Lip-Sync Audio Alignment",
+        "passed": true,
+        "severity": "info",
+        "details": "Verified speaker-locked dialogue turns and WAV RMS viseme envelopes across 4 scene audio tracks."
+      },
+      {
+        "name": "Cinematography Shot Variety & Multi-Environment Transitions",
+        "passed": true,
+        "severity": "info",
+        "details": "Applied 4 distinct camera shot styles across 4 environments."
+      },
+      {
+        "name": "Animated Motion Variance Check (No Frozen Slideshows)",
+        "passed": true,
+        "severity": "info",
+        "details": "All scenes verified animated (pixel delta min=11.32).",
+        "repairedSceneIds": []
+      },
+      {
+        "name": "Audio Level & Clipping Check",
+        "passed": true,
+        "severity": "info",
+        "details": "Audio peak=0.391, avg RMS=-18.6 dB, clipping=none."
+      },
+      {
+        "name": "FFprobe Container, H.264 Video & AAC Audio Streams",
+        "passed": true,
+        "severity": "info",
+        "details": "16:9=1920x1080 (20s, h264/aac) · 9:16=1080x1920 (20s, h264/aac)"
+      }
+    ],
+    "unrepairableWarnings": [
+      "Muna (मुना): Back-turn walk uses 3/4 turnaround approximation (back view not drawn).",
+      "Raju (राजु): Back-turn walk uses 3/4 turnaround approximation (back view not drawn).",
+      "Bhalu Dai (भालु दाइ): Back-turn walk uses 3/4 turnaround approximation (back view not drawn)."
+    ],
+    "ffprobe16x9": {
+      "width": 1920,
+      "height": 1080,
+      "durationSec": 20,
+      "videoCodec": "h264",
+      "audioCodec": "aac",
+      "nbFrames": 240
+    },
+    "ffprobe9x16": {
+      "width": 1080,
+      "height": 1920,
+      "durationSec": 20,
+      "videoCodec": "h264",
+      "audioCodec": "aac",
+      "nbFrames": 240
+    },
+    "audioStats": {
+      "peakLevel": 0.391,
+      "rmsDb": -18.6,
+      "clippingDetected": false
+    }
+  },
+  "deliverables": {
+    "video16x9Url": "/api/output/autorun-1797155633179-yjbj_16x9.mp4",
+    "video9x16Url": "/api/output/autorun-1797155633179-yjbj_9x16.mp4",
+    "srtUrl": "/api/output/autorun-1797155633179-yjbj_subtitles.srt",
+    "scriptJsonUrl": "/api/autobuilder/runs/autorun-1797155633179-yjbj/export/script",
+    "dialogueSheetUrl": "/api/autobuilder/runs/autorun-1797155633179-yjbj/export/dialogue-sheet",
+    "storyboardJsonUrl": "/api/autobuilder/runs/autorun-1797155633179-yjbj/export/storyboard",
+    "productionReportUrl": "/api/autobuilder/runs/autorun-1797155633179-yjbj/export/production-report",
+    "assetManifestUrl": "/api/autobuilder/runs/autorun-1797155633179-yjbj/export/asset-manifest"
+  }
+}

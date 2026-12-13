@@ -15,9 +15,9 @@ if "%TARGET_PID%"=="" (
   exit /b 0
 )
 
-REM Verify process belongs to python/uvicorn/workstation before stopping
+REM Verify process belongs to workstation before stopping
 powershell -NoProfile -Command ^
-  "$proc = Get-CimInstance Win32_Process -Filter "ProcessId = %TARGET_PID%" -ErrorAction SilentlyContinue; if ($proc -and ($proc.CommandLine -match 'uvicorn|local-ai-workstation')) { Stop-Process -Id %TARGET_PID% -Force; Write-Host '[OK] Stopped workstation process PID %TARGET_PID%' } else { Write-Host '[SAFEGUARD] PID %TARGET_PID% does not match workstation process; left untouched.' }"
+  "$proc = Get-CimInstance Win32_Process -Filter "ProcessId = %TARGET_PID%" -ErrorAction SilentlyContinue; if ($proc -and ($proc.CommandLine -match 'server\.mjs|uvicorn|local-ai-workstation')) { Stop-Process -Id %TARGET_PID% -Force; Write-Host '[OK] Stopped workstation process PID %TARGET_PID%' } else { Write-Host '[SAFEGUARD] PID %TARGET_PID% does not match workstation process; left untouched.' }"
 
 del /q "%PID_FILE%" 2>nul
 exit /b 0

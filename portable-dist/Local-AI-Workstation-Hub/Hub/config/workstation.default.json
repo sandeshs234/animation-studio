@@ -5,9 +5,5 @@
     "D:\\video agent"
   ],
   "targetHardware": "ASUS TUF Gaming A15 (RTX 3050 4GB VRAM / 16GB RAM)",
-  "separatelyDownloadableComponents": [
-    "Python 3.12 / 3.11 Windows Embeddable (Runtime/Python)",
-    "FFmpeg 7.1 Windows Static Binary (Runtime/FFmpeg)",
-    "Ollama / ComfyUI / Synfig / Krita / Piper TTS / Models (via App & Model Manager)"
-  ]
+  "runtimeEntry": "Hub/app/server.mjs"
 }

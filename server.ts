@@ -2,19 +2,20 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { createWorkstationApp } from './server/app.js';
 import { buildPortableRelease } from './server/portable-builder.js';
 
 async function startServer() {
-  const projectRoot = process.cwd();
-  const { app, db } = createWorkstationApp({ projectRoot });
+  const projectRoot = process.env.WORKSTATION_PROJECT_ROOT || process.cwd();
+  const dataDir = process.env.WORKSTATION_DATA_DIR || undefined;
+  const { app, db } = createWorkstationApp({ projectRoot, dataDir });
   const PORT = Number(process.env.PORT || 3000);
   const HOST = process.env.WORKSTATION_HOST || '0.0.0.0';
 
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -30,7 +31,7 @@ async function startServer() {
 
   // Ensure initial Portable ZIP release artifacts exist on startup if missing
   const releaseManifest = path.join(projectRoot, 'release', 'release-manifest.json');
-  if (!fs.existsSync(releaseManifest)) {
+  if (!fs.existsSync(releaseManifest) && process.env.WORKSTATION_SKIP_AUTOBUILD_RELEASE !== '1') {
     buildPortableRelease(projectRoot)
       .then(() => {
         db.addAuditLog('INFO', 'Release', 'Pre-built Portable Edition ZIP and SHA256SUMS.txt.');

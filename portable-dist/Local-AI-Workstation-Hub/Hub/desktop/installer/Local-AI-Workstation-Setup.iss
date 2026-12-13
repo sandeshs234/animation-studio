@@ -11,7 +11,7 @@ SolidCompression=yes
 PrivilegesRequired=lowest
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
 Name: "startmenu"; Description: "Create a Start &Menu shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
@@ -20,6 +20,10 @@ Source: "..\..\..\portable-dist\Local-AI-Workstation-Hub\*"; DestDir: "{app}"; F
 [Icons]
 Name: "{group}\Local AI Workstation Hub"; Filename: "{app}\START-WORKSTATION.bat"; Tasks: startmenu
 Name: "{autodesktop}\Local AI Workstation Hub"; Filename: "{app}\START-WORKSTATION.bat"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\INSTALL-WORKSTATION.bat"; Parameters: "/nolaunch"; Flags: runhidden waituntilterminated; Description: "Verify isolated Node.js 22 and FFmpeg runtimes"
+Filename: "{app}\START-WORKSTATION.bat"; Flags: nowait postinstall skipifsilent; Description: "Launch Local AI Workstation Hub"
 
 [UninstallDelete]
 ; Preserves Workspaces, Models, Output, and Data unless user explicitly deletes them

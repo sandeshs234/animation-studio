@@ -21,6 +21,17 @@ import {
 import { detectBinary } from './hardware.js';
 import { validateExternalUrl } from './security.js';
 import { nepaliToPhoneticBreakdown, synthesizeProjectVoiceoverWav } from './tts-engine.js';
+import {
+  BONE_SEGMENTS,
+  DEFAULT_AUTO_SQUASH_STRETCH,
+  DEFAULT_STICKMAN_CONFIG,
+  deformPoseTorsoAndLimbs,
+  generateProPresetKeyframes,
+  getDefaultSkeletonPose,
+  sampleKeyframedPose,
+  STAGE_HEIGHT,
+  STAGE_WIDTH,
+} from '../src/lib/skeletonEngine.js';
 
 export const PRODUCTION_STAGE_NAMES: { name: string; engine: string }[] = [
   { name: 'Story planning', engine: 'AI Brain / Offline Planner' },
@@ -556,6 +567,21 @@ export async function generateDeterministicPlan(params: {
     const activeChars =
       i === 0 ? [mainCharId] : i % 2 === 1 ? [mainCharId, sideCharId] : [mainCharId, birdCharId];
 
+    const hasStickman =
+      params.characters.some((c) => c.species === 'stickman' || c.rigStyle === 'stickman_pro') ||
+      params.animationStyle.toLowerCase().includes('stickman');
+    const sceneAction = actions[i % actions.length];
+    const autoPreset =
+      sceneAction === 'walk'
+        ? 'walk_cycle_richard_williams'
+        : sceneAction === 'run'
+          ? 'run_athletic_stride'
+          : sceneAction === 'jump'
+            ? 'jump_squash_stretch'
+            : sceneAction === 'dance'
+              ? 'stickman_combo'
+              : 'dramatic_reveal_wave';
+
     scenes.push({
       id: `scene-${i + 1}`,
       index: i + 1,
@@ -570,7 +596,7 @@ export async function generateDeterministicPlan(params: {
       transition: transitions[i % transitions.length],
       camera: cameras[i % cameras.length],
       characterIds: Array.from(new Set(activeChars)),
-      action: actions[i % actions.length],
+      action: sceneAction,
       expression: expressions[i % expressions.length],
       dialogue,
       narration:
@@ -582,6 +608,10 @@ export async function generateDeterministicPlan(params: {
       language: sceneLang,
       sfx: i === 2 ? 'Gentle chimes & footsteps' : 'Soft footstep tap',
       ambience: 'Himalayan breeze & distant birds',
+      fps: 12,
+      exposureHold: 2,
+      onionSkin: { enabled: true, prevFrames: 1, nextFrames: 1 },
+      keyframes: hasStickman ? generateProPresetKeyframes(autoPreset) : undefined,
       phonemes: buildPhonemesForText(dialogue, perSceneDur),
     });
   }
@@ -917,6 +947,28 @@ function getSkyPalette(timeOfDay: StudioScene['timeOfDay']): {
   }
 }
 
+function drawThickLine(
+  buf: Buffer,
+  w: number,
+  h: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  radius: number,
+  rgb: [number, number, number]
+) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.45)));
+  const r = Math.max(1, radius);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    drawFillCircle(buf, w, h, x0 + dx * t, y0 + dy * t, r, rgb);
+  }
+}
+
 function renderCartoonFrameRgb(params: {
   width: number;
   height: number;
@@ -965,7 +1017,8 @@ function renderCartoonFrameRgb(params: {
   drawFillRect(buf, width, height, 0, groundTop, width, height - groundTop, pal.ground);
   drawFillRect(buf, width, height, 0, groundTop, width, 4, pal.horizon);
 
-  // Draw active Cartoon Characters on stage
+  // Draw active Cartoon & Stickman Characters on stage
+
   const sceneCast = characters.filter((c) => scene.characterIds.includes(c.id));
   const actors = (sceneCast.length > 0 ? sceneCast : characters.slice(0, 1)).slice(0, 2);
 
@@ -978,29 +1031,163 @@ function renderCartoonFrameRgb(params: {
   const camScale = scene.camera === 'close_up' || scene.camera === 'zoom_in' ? 1.18 : 1.0;
   const panOffset = scene.camera === 'pan_left' ? -Math.round(sceneLocalSec * 6) : 0;
 
+  // Sample scene keyframes if present
+  const sceneFps = scene.fps || 12;
+  const sampledScenePose = scene.keyframes?.length
+    ? sampleKeyframedPose({
+        keyframes: scene.keyframes,
+        frameFloat: sceneLocalSec * sceneFps,
+        exposureHold: scene.exposureHold || 2,
+        fallbackPose: getDefaultSkeletonPose('stickman', scene.action),
+        groundLock: scene.groundLock,
+        groundY: scene.groundY,
+        autoSquashStretch: scene.autoSquashStretch ?? DEFAULT_AUTO_SQUASH_STRETCH,
+      })
+    : null;
+
+  const shakePx = sampledScenePose?.cameraShake || 0;
+  const shakeX = shakePx ? Math.round(Math.sin(sceneLocalSec * 42) * shakePx) : 0;
+  const shakeY = shakePx ? Math.round(Math.cos(sceneLocalSec * 51) * shakePx * 0.6) : 0;
+
   actors.forEach((char, idx) => {
     const slotRatio = actors.length === 1 ? 0.5 : idx === 0 ? 0.36 : 0.64;
     const walkDelta =
-      scene.action === 'walk' || scene.action === 'run'
+      !sampledScenePose && (scene.action === 'walk' || scene.action === 'run')
         ? Math.round(Math.sin(sceneLocalSec * 3.5) * (width * 0.05))
         : 0;
     const bounceY =
-      scene.action === 'jump'
+      !sampledScenePose && scene.action === 'jump'
         ? -Math.round(Math.abs(Math.sin(sceneLocalSec * 4.2)) * (height * 0.08))
-        : scene.action === 'dance' || scene.action === 'walk'
+        : !sampledScenePose && (scene.action === 'dance' || scene.action === 'walk')
           ? -Math.round(Math.abs(Math.sin(sceneLocalSec * 5.0)) * 5)
           : 0;
 
     const scale = Math.max(0.7, Math.min(1.4, (char.heightScale || 1) * camScale * (Math.min(width, height) / 270)));
-    const cx = Math.round(width * slotRatio + panOffset + walkDelta);
-    const feetY = Math.round(height * 0.78 + bounceY);
+    const cx = Math.round(width * slotRatio + panOffset + walkDelta + shakeX);
+    const feetY = Math.round(height * 0.78 + bounceY + shakeY);
 
     const primaryRgb = parseHexRgb(char.palette?.primary, [6, 182, 212]);
     const secondaryRgb = parseHexRgb(char.palette?.secondary, [245, 158, 11]);
     const skinRgb = parseHexRgb(char.palette?.skinOrFur, [232, 184, 154]);
     const accentRgb = parseHexRgb(char.palette?.accent, [16, 185, 129]);
 
-    if (char.species === 'bird') {
+    if (char.species === 'stickman' || char.rigStyle === 'stickman_pro') {
+      const cfg = { ...DEFAULT_STICKMAN_CONFIG, ...(char.stickmanConfig || {}) };
+      const rawPose = sampledScenePose
+        ? sampledScenePose.pose
+        : char.defaultPose || getDefaultSkeletonPose('stickman', scene.action);
+      const { pose, limbThicknessScale, headRyScale } = deformPoseTorsoAndLimbs(rawPose);
+      const stageScaleX = width / STAGE_WIDTH;
+      const stageScaleY = height / STAGE_HEIGHT;
+      const actorOffsetX = actors.length === 1 ? 0 : idx === 0 ? -width * 0.14 : width * 0.14;
+      const mapPt = (pt: { x: number; y: number }) => ({
+        x: Math.round((200 + (pt.x - 200) * camScale) * stageScaleX + actorOffsetX + panOffset + shakeX),
+        y: Math.round((174 + (pt.y - 174) * camScale) * stageScaleY + shakeY),
+      });
+
+      const limbR = Math.max(1.8, (cfg.limbWidth / 2) * scale * 0.9 * limbThicknessScale);
+      const auraRgb = parseHexRgb(cfg.auraColor, [6, 182, 212]);
+      const scarfRgb = parseHexRgb(cfg.scarfColor, [244, 63, 94]);
+
+      // Aura glow lines first
+      if (cfg.auraColor) {
+        for (const [a, b] of BONE_SEGMENTS) {
+          const p1 = mapPt(pose[a] as { x: number; y: number });
+          const p2 = mapPt(pose[b] as { x: number; y: number });
+          drawThickLine(buf, width, height, p1.x, p1.y, p2.x, p2.y, limbR + 2.2, auraRgb);
+        }
+      }
+
+      // Scarf trail
+      if (cfg.scarfColor && pose.scarfTip) {
+        const ch = mapPt(pose.chest);
+        const st = mapPt(pose.scarfTip);
+        drawThickLine(buf, width, height, ch.x, ch.y - 2, st.x, st.y, Math.max(1.5, limbR * 0.72), scarfRgb);
+      }
+
+      // Main vector skeleton limbs
+      for (const [a, b] of BONE_SEGMENTS) {
+        const p1 = mapPt(pose[a] as { x: number; y: number });
+        const p2 = mapPt(pose[b] as { x: number; y: number });
+        drawThickLine(buf, width, height, p1.x, p1.y, p2.x, p2.y, limbR, primaryRgb);
+      }
+
+      // Hand-held prop socket
+      const weapon = scene.propAttachment ?? cfg.weaponOrProp ?? 'none';
+      if (weapon !== 'none') {
+        const hr = mapPt(pose.handR);
+        const er = mapPt(pose.elbowR);
+        const ang = Math.atan2(hr.y - er.y, hr.x - er.x);
+        if (weapon === 'bo_staff') {
+          drawThickLine(
+            buf,
+            width,
+            height,
+            hr.x - Math.cos(ang) * 20 * scale,
+            hr.y - Math.sin(ang) * 20 * scale,
+            hr.x + Math.cos(ang) * 32 * scale,
+            hr.y + Math.sin(ang) * 32 * scale,
+            2,
+            [217, 119, 6]
+          );
+        } else if (weapon === 'energy_blade') {
+          drawThickLine(
+            buf,
+            width,
+            height,
+            hr.x,
+            hr.y,
+            hr.x + Math.cos(ang) * 36 * scale,
+            hr.y + Math.sin(ang) * 36 * scale,
+            3.2,
+            auraRgb
+          );
+          drawThickLine(
+            buf,
+            width,
+            height,
+            hr.x,
+            hr.y,
+            hr.x + Math.cos(ang) * 34 * scale,
+            hr.y + Math.sin(ang) * 34 * scale,
+            1.4,
+            [255, 255, 255]
+          );
+        } else if (weapon === 'lantern') {
+          drawFillCircle(buf, width, height, hr.x, hr.y + Math.round(11 * scale), Math.round(6 * scale), [245, 158, 11]);
+        }
+      }
+
+      // Stickman head + face mode
+      const hd = mapPt(pose.head);
+      const hdR = Math.max(8, Math.round(cfg.headRadius * stageScaleY * scale * headRyScale));
+      if (cfg.auraColor) {
+        drawFillCircle(buf, width, height, hd.x, hd.y, hdR + 2, auraRgb);
+      }
+      drawFillCircle(buf, width, height, hd.x, hd.y, hdR, primaryRgb);
+      if (cfg.faceMode === 'visor_ninja') {
+        drawFillRect(buf, width, height, hd.x - Math.round(hdR * 0.65), hd.y - 3, Math.round(hdR * 1.3), Math.max(4, Math.round(hdR * 0.35)), scarfRgb);
+      } else if (cfg.faceMode === 'expressive_eyes') {
+        const eyeCol: [number, number, number] = primaryRgb[0] + primaryRgb[1] + primaryRgb[2] < 180 ? [255, 255, 255] : [15, 23, 42];
+        drawFillCircle(buf, width, height, hd.x - Math.round(hdR * 0.32), hd.y - 2, Math.max(2, Math.round(2.5 * scale)), eyeCol);
+        drawFillCircle(buf, width, height, hd.x + Math.round(hdR * 0.32), hd.y - 2, Math.max(2, Math.round(2.5 * scale)), eyeCol);
+        if (activeViseme === 'A' || activeViseme === 'O' || activeViseme === 'U') {
+          drawFillCircle(buf, width, height, hd.x, hd.y + Math.round(hdR * 0.38), Math.max(2, Math.round(3.5 * scale)), eyeCol);
+        }
+      }
+
+      // Motion smear lines & radial impact starburst
+      if (sampledScenePose?.smear) {
+        const hr = mapPt(pose.handR);
+        drawThickLine(buf, width, height, hr.x - 26, hr.y - 3, hr.x, hr.y, 1.5, [255, 255, 255]);
+        drawThickLine(buf, width, height, hr.x - 20, hr.y + 5, hr.x - 2, hr.y + 4, 1.2, auraRgb);
+      }
+      if (sampledScenePose?.impactBurst) {
+        const hr = mapPt(pose.handR);
+        drawFillCircle(buf, width, height, hr.x, hr.y, Math.round(11 * scale), [253, 224, 71]);
+        drawFillCircle(buf, width, height, hr.x, hr.y, Math.round(5 * scale), [255, 255, 255]);
+      }
+    } else if (char.species === 'bird') {
       const bodyR = Math.round(18 * scale);
       const bodyY = feetY - Math.round(28 * scale);
       drawFillCircle(buf, width, height, cx, bodyY, bodyR, primaryRgb);

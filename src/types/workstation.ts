@@ -14,6 +14,7 @@ export type NavSectionId =
   | 'integrations'
   | 'plugins-skills'
   | 'github-explorer'
+  | 'auto-builder'
   | 'video-studio'
   | 'story-editor'
   | 'storyboard-director'
@@ -422,10 +423,175 @@ export interface CharacterReadinessReport {
   manualNotes: string;
 }
 
+export interface SkeletonPoint {
+  x: number;
+  y: number;
+}
+
+export type LimbEndEffector = 'handL' | 'handR' | 'footL' | 'footR';
+
+export interface IKPinConfig {
+  handL?: SkeletonPoint | null;
+  handR?: SkeletonPoint | null;
+  footL?: SkeletonPoint | null;
+  footR?: SkeletonPoint | null;
+  bendFlip?: Partial<Record<LimbEndEffector, 1 | -1>>;
+  poleTargets?: Partial<Record<LimbEndEffector, SkeletonPoint | null>>;
+  groundLock?: boolean;
+  groundY?: number;
+}
+
+export interface SkeletonPose {
+  hip: SkeletonPoint;
+  chest: SkeletonPoint;
+  head: SkeletonPoint;
+  shoulderL: SkeletonPoint;
+  elbowL: SkeletonPoint;
+  handL: SkeletonPoint;
+  shoulderR: SkeletonPoint;
+  elbowR: SkeletonPoint;
+  handR: SkeletonPoint;
+  kneeL: SkeletonPoint;
+  footL: SkeletonPoint;
+  kneeR: SkeletonPoint;
+  footR: SkeletonPoint;
+  scarfTip?: SkeletonPoint;
+  squashX?: number;
+  stretchY?: number;
+  torsoSquashX?: number;
+  torsoStretchY?: number;
+  limbStretch?: number;
+  limbThicknessScale?: number;
+  propAngle?: number;
+  ikPins?: IKPinConfig;
+}
+
+export interface StickmanStyleConfig {
+  limbWidth: number;
+  headRadius: number;
+  jointCaps: 'round' | 'pivot_dots' | 'clean_ik';
+  faceMode: 'minimal_blank' | 'expressive_eyes' | 'visor_ninja';
+  auraColor?: string;
+  scarfColor?: string;
+  weaponOrProp?: 'none' | 'bo_staff' | 'energy_blade' | 'lantern' | 'paintbrush' | 'umbrella';
+}
+
+export type AnimationEasing =
+  | 'linear'
+  | 'ease_in'
+  | 'ease_out'
+  | 'ease_in_out'
+  | 'snappy_overshoot'
+  | 'hold';
+
+export interface MotionArcHandlePair {
+  out?: SkeletonPoint | null;
+  in?: SkeletonPoint | null;
+}
+
+export interface AnimationKeyframe {
+  frame: number;
+  pose: SkeletonPose;
+  easing: AnimationEasing;
+  smear?: boolean;
+  impactBurst?: boolean;
+  cameraShake?: number;
+  note?: string;
+  motionArcs?: Partial<Record<LimbEndEffector, MotionArcHandlePair>>;
+}
+
+export type ProAnimationPresetId =
+  | 'stickman_combo'
+  | 'walk_cycle_richard_williams'
+  | 'walk_confident_swagger'
+  | 'walk_heavy_march'
+  | 'walk_stealth_sneak'
+  | 'run_athletic_stride'
+  | 'run_anime_sprint'
+  | 'run_happy_jog'
+  | 'parkour_vault'
+  | 'jump_squash_stretch'
+  | 'animator_idle_breathe'
+  | 'dramatic_reveal_wave';
+
+export interface IkFootPlantCurvePoint {
+  frame: number;
+  footLY: number;
+  footRY: number;
+  footLPlanted: boolean;
+  footRPlanted: boolean;
+  footLLiftPx: number;
+  footRLiftPx: number;
+}
+
+export interface AnimationTemplateSpec {
+  id: ProAnimationPresetId;
+  category: 'walk' | 'run' | 'action';
+  label: string;
+  subtitle: string;
+  cadenceLabel: string;
+  recommendedFps: 12 | 24;
+  recommendedHold: 1 | 2 | 3;
+  loopFrames: number;
+  flightPhase: boolean;
+  doubleSupport: boolean;
+  locomotionIkCurve: boolean;
+}
+
+export interface AutoSquashStretchConfig {
+  enabled: boolean;
+  intensity: number;
+  preserveVolume: boolean;
+  impactSquashAmount: number;
+  velocityStretchSensitivity: number;
+  limbDeformRatio: number;
+}
+
+export interface SquashStretchCurvePoint {
+  frame: number;
+  torsoSquashX: number;
+  torsoStretchY: number;
+  limbStretch: number;
+  limbThicknessScale: number;
+  velocityPx: number;
+  isImpact: boolean;
+  isJumpPeakOrTakeoff: boolean;
+}
+
+export interface MotionPathArcSegment {
+  limb: LimbEndEffector;
+  fromFrame: number;
+  toFrame: number;
+  p0: SkeletonPoint;
+  c1: SkeletonPoint;
+  c2: SkeletonPoint;
+  p3: SkeletonPoint;
+  hasCustomHandles: boolean;
+  isPlantedFloorSpan: boolean;
+}
+
+export interface MotionPathTickPoint {
+  frame: number;
+  x: number;
+  y: number;
+  speedPx: number;
+  isKeyframe: boolean;
+}
+
+export interface MotionPathConfig {
+  showWrists: boolean;
+  showAnkles: boolean;
+  showSpacingTicks: boolean;
+  predictiveCurvature: number;
+}
+
 export interface CharacterRig {
   id: string;
   name: string;
-  species: 'human' | 'animal' | 'bird';
+  species: 'human' | 'animal' | 'bird' | 'stickman';
+  rigStyle?: 'puppet_2d' | 'stickman_pro';
+  stickmanConfig?: StickmanStyleConfig;
+  defaultPose?: SkeletonPose;
   role: string;
   ageAppearance: string;
   personality: string;
@@ -494,6 +660,19 @@ export interface StudioScene {
   language: 'nepali' | 'english';
   sfx: string;
   ambience: string;
+  fps?: 12 | 24;
+  exposureHold?: 1 | 2 | 3;
+  onionSkin?: {
+    enabled: boolean;
+    prevFrames: number;
+    nextFrames: number;
+  };
+  propAttachment?: 'none' | 'bo_staff' | 'energy_blade' | 'lantern' | 'paintbrush' | 'umbrella';
+  groundLock?: boolean;
+  groundY?: number;
+  autoSquashStretch?: AutoSquashStretchConfig;
+  motionPathConfig?: MotionPathConfig;
+  keyframes?: AnimationKeyframe[];
   phonemes: { timeSec: number; viseme: 'REST' | 'A' | 'E' | 'I' | 'O' | 'U' | 'M' }[];
 }
 
@@ -850,5 +1029,274 @@ export interface WorkflowRunResult {
   summary: string;
   stepOutputs: string[];
 }
+
+export type DirectorAgentId =
+  | 'agent_1_creative_director'
+  | 'agent_2_story_writer'
+  | 'agent_3_screenwriter'
+  | 'agent_4_animation_director'
+  | 'agent_5_cinematographer'
+  | 'agent_6_character_asset_director'
+  | 'agent_7_rigging_animator'
+  | 'agent_8_voice_director'
+  | 'agent_9_lipsync_specialist'
+  | 'agent_10_sound_designer'
+  | 'agent_11_video_editor'
+  | 'agent_12_qc_director';
+
+export type AutoStageId =
+  | 'story_development'
+  | 'screenplay'
+  | 'dialogue_generation'
+  | 'character_creation'
+  | 'asset_preparation'
+  | 'storyboard'
+  | 'voice_acting'
+  | 'lipsync_generation'
+  | 'animation_planning'
+  | 'scene_rendering'
+  | 'sound_design'
+  | 'video_editing'
+  | 'quality_control'
+  | 'final_export';
+
+export type CameraShotKind =
+  | 'extreme_wide'
+  | 'wide_establishing'
+  | 'full_body'
+  | 'medium'
+  | 'medium_close_up'
+  | 'close_up'
+  | 'extreme_close_up'
+  | 'over_shoulder'
+  | 'two_shot'
+  | 'reaction'
+  | 'pov'
+  | 'tracking'
+  | 'pan'
+  | 'tilt'
+  | 'zoom'
+  | 'dolly'
+  | 'follow'
+  | 'dynamic_action';
+
+export interface DialogueTurn {
+  id: string;
+  characterId: string;
+  characterName: string;
+  text: string;
+  language: 'nepali' | 'english' | 'mixed';
+  emotionalTone: 'warm' | 'cheerful' | 'calm' | 'excited' | 'surprised' | 'sad' | 'brave' | 'comedic';
+  speakingSpeed: number;
+  voiceId: string;
+  startSec: number;
+  endSec: number;
+  facialExpression: StudioScene['expression'];
+  bodyGesture: StudioScene['action'];
+}
+
+export interface DirectorSfxCue {
+  timeSec: number;
+  category: 'footsteps' | 'birds' | 'water' | 'comedy_boing' | 'impact' | 'chime' | 'wind' | 'laughter';
+  label: string;
+  intensity: number;
+}
+
+export interface DirectorSceneDirective {
+  sceneId: string;
+  index: number;
+  title: string;
+  audienceFocus: string;
+  emotionalGoal: string;
+  foregroundAction: string;
+  backgroundAction: string;
+  animationPrinciples: string[];
+  movementBeats: Array<{
+    timeSec: number;
+    characterId: string;
+    state: 'enter' | 'move' | 'stop' | 'react' | 'exit';
+    action: StudioScene['action'];
+  }>;
+  reactionBeat: {
+    timeSec: number;
+    characterId: string;
+    expression: StudioScene['expression'];
+  } | null;
+  cinematography: {
+    shotType: CameraShotKind;
+    cameraPosition: string;
+    cameraAngle: 'eye_level' | 'low_angle' | 'high_angle' | 'dutch_tilt';
+    cameraMovement: 'static' | 'pan_left' | 'pan_right' | 'dolly_in' | 'dolly_out' | 'follow' | 'tilt_up' | 'tracking';
+    subjectFraming: string;
+    transitionIn: 'cut' | 'crossfade' | 'wipe';
+    transitionOut: 'cut' | 'crossfade' | 'wipe';
+  };
+  soundPlan: {
+    ambienceType: 'village_birds' | 'stream_water' | 'forest_wind' | 'meadow_breeze' | 'night_crickets';
+    sfxCues: DirectorSfxCue[];
+    musicMood: 'cheerful_pentatonic' | 'curious_marimba' | 'warm_flute' | 'triumph_finale';
+    musicVolume: number;
+  };
+  dialogueTurns: DialogueTurn[];
+  cachedIntermediate: {
+    wavPath?: string;
+    renderStatus: 'pending' | 'rendered' | 'repaired' | 'failed';
+    qcPassed?: boolean;
+    qcNotes: string[];
+    frameVariance?: number;
+  };
+}
+
+export interface PreflightDependencyItem {
+  id: string;
+  name: string;
+  kind: 'tool' | 'skill';
+  requirement: 'required' | 'recommended';
+  catalogStatus: InstallStatus;
+  binaryDetected: boolean;
+  binaryPath: string | null;
+  enabled: boolean;
+  installedPath: string | null;
+  compatibility: HardwareCompatibility;
+  reason: string;
+  fallbackAvailable: boolean;
+  fallbackNote: string;
+}
+
+export interface PreflightReport {
+  checkedAt: string;
+  readyForFullPipeline: boolean;
+  hasMissingTools: boolean;
+  hasMissingSkills: boolean;
+  missingTools: PreflightDependencyItem[];
+  missingSkills: PreflightDependencyItem[];
+  installedTools: PreflightDependencyItem[];
+  installedSkills: PreflightDependencyItem[];
+  hardwareSummary: {
+    gpu: string;
+    vramLimitMb: number;
+    ramFreeMb: number;
+    recommendedQuality: '1080p' | '720p' | 'preview_480p';
+  };
+  aiBrainStatus: {
+    ollamaOnline: boolean;
+    openrouterConfigured: boolean;
+    omnirouteConfigured: boolean;
+    activeProviderName: string;
+  };
+}
+
+export interface AutoCharacterProfile {
+  characterId: string;
+  name: string;
+  species: CharacterRig['species'];
+  appearance: string;
+  proportions: string;
+  clothing: string;
+  palette: CharacterRig['palette'];
+  facialFeatures: string;
+  voiceId: string;
+  personality: string;
+  animationCapabilities: string[];
+  rigType: 'puppet_2d' | 'stickman_pro' | 'static_sprite_fallback';
+  limitationNote?: string;
+  expressionLibrary: string[];
+  newlyCreated: boolean;
+}
+
+export interface AutoAssetManifestEntry {
+  id: string;
+  name: string;
+  category: 'character_rig' | 'environment' | 'prop' | 'audio_sfx' | 'audio_music' | 'subtitle_track';
+  source: string;
+  license: string;
+  pathOrUrl: string;
+  reusable: boolean;
+  animatedCapable: boolean;
+  limitationNote?: string;
+}
+
+export interface AutoQCReport {
+  passed: boolean;
+  scorePct: number;
+  checkedAt: string;
+  checks: Array<{
+    name: string;
+    passed: boolean;
+    severity: 'info' | 'warning' | 'error';
+    details: string;
+    repairedSceneIds?: string[];
+  }>;
+  unrepairableWarnings: string[];
+  ffprobe16x9?: { width: number; height: number; durationSec: number; videoCodec: string; audioCodec: string; nbFrames: number } | null;
+  ffprobe9x16?: { width: number; height: number; durationSec: number; videoCodec: string; audioCodec: string; nbFrames: number } | null;
+  audioStats?: { peakLevel: number; rmsDb: number; clippingDetected: boolean };
+}
+
+export interface AutonomousProductionRun {
+  id: string;
+  projectId: string | null;
+  title: string;
+  inputMode: 'title' | 'idea' | 'complete_story' | 'prompt';
+  productionMode: 'full_auto' | 'pro_control';
+  userPrompt: string;
+  storyInput: string;
+  preferredLanguage: 'nepali' | 'english' | 'bilingual';
+  aspectRatio: '16:9' | '9:16' | 'both';
+  qualityPreset: '1080p' | '720p' | 'preview_480p';
+  targetDurationSec: number;
+  animationStyle: string;
+  status: 'running' | 'paused' | 'cancelled' | 'completed' | 'failed';
+  pauseRequested: boolean;
+  cancelRequested: boolean;
+  currentStage: AutoStageId;
+  currentAgent: DirectorAgentId;
+  currentTask: string;
+  progressPct: number;
+  etaSeconds: number;
+  stages: Array<{
+    id: AutoStageId;
+    label: string;
+    agent: DirectorAgentId;
+    agentName: string;
+    status: 'pending' | 'running' | 'completed' | 'paused' | 'failed' | 'skipped';
+    summary: string;
+    startedAt?: string;
+    completedAt?: string;
+  }>;
+  creativeStrategy: {
+    targetAudience: string;
+    visualDirection: string;
+    storyClassification: 'complete_script' | 'short_idea' | 'needs_rewrite';
+    moralLesson: string;
+    animationStyle: string;
+    characterConsistencyRules: string[];
+  };
+  characterProfiles: AutoCharacterProfile[];
+  assetManifest: AutoAssetManifestEntry[];
+  sceneDirectives: DirectorSceneDirective[];
+  qcReport: AutoQCReport | null;
+  deliverables: {
+    video16x9Url?: string;
+    video9x16Url?: string;
+    srtUrl?: string;
+    scriptJsonUrl?: string;
+    dialogueSheetUrl?: string;
+    storyboardJsonUrl?: string;
+    productionReportUrl?: string;
+    assetManifestUrl?: string;
+  };
+  agentLogs: Array<{
+    timestamp: string;
+    agent: string;
+    stage: string;
+    level: 'info' | 'warn' | 'repair' | 'error';
+    message: string;
+  }>;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
 
 
