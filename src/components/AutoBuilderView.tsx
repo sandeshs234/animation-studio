@@ -22,11 +22,14 @@ import {
 import { apiRequest, formatMb } from '../lib/api';
 import {
   AutonomousProductionRun,
+  BrandWatermarkConfig,
   CameraShotKind,
+  DEFAULT_BRAND_WATERMARK,
   HardwareTelemetry,
   PreflightReport,
   WorkstationSettings,
 } from '../types/workstation';
+import { WatermarkSettingsPanel } from './WatermarkSettingsPanel';
 
 interface AutoBuilderViewProps {
   runs: AutonomousProductionRun[];
@@ -82,6 +85,10 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
   const [qualityPreset, setQualityPreset] = useState<AutonomousProductionRun['qualityPreset']>('1080p');
   const [targetDurationSec, setTargetDurationSec] = useState(24);
   const [animationStyle, setAnimationStyle] = useState('2D Reusable Puppet Rig');
+  const [watermarkConfig, setWatermarkConfig] = useState<BrandWatermarkConfig>(
+    () => settings.watermark || DEFAULT_BRAND_WATERMARK
+  );
+  const [showWatermarkPanel, setShowWatermarkPanel] = useState(false);
 
   // Active Run & Sub-tabs
   const [activeRunId, setActiveRunId] = useState<string | null>(() => runs[0]?.id || null);
@@ -206,6 +213,7 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
           qualityPreset,
           targetDurationSec,
           animationStyle,
+          watermark: watermarkConfig,
           asyncExecution: true,
           stopAfterStoryboardForProControl: productionMode === 'pro_control',
         }),
@@ -589,6 +597,32 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
                 <option value="2D Reusable Puppet Rig">2D Layered Cartoon Puppet Rigs (Recommended)</option>
                 <option value="Stickman Pro (2-Bone IK + Smears)">Stickman Pro (2-Bone IK + Squash/Stretch)</option>
               </select>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowWatermarkPanel((v) => !v)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] flex items-center justify-between gap-2 text-left hover:border-cyan-500/60"
+              >
+                <span className="font-medium">Export Brand Watermark &amp; Logo Badge</span>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                  {watermarkConfig.enabled
+                    ? `${watermarkConfig.logoMode === 'custom_image' ? 'Custom Logo' : watermarkConfig.badgeText} · ${Math.round(watermarkConfig.opacity * 100)}%`
+                    : 'Disabled · Configure'}
+                </span>
+              </button>
+              {showWatermarkPanel && (
+                <div className="mt-3">
+                  <WatermarkSettingsPanel
+                    value={watermarkConfig}
+                    aspectRatio={aspectRatio}
+                    onChange={setWatermarkConfig}
+                    title="Auto Builder MP4 Watermark"
+                    subtitle="Applied automatically to exported 16:9 and 9:16 deliverables."
+                  />
+                </div>
+              )}
             </div>
           </div>
 

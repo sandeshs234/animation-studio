@@ -774,6 +774,7 @@ export default function App() {
                 environments={data.environments}
                 soundLibrary={data.soundLibrary}
                 activeProjectId={activeProject?.id || null}
+                defaultWatermark={settings.watermark}
                 onSelectProject={(id) => setActiveProjectId(id)}
                 forcedTab={studioForcedTab}
                 onCreatePlan={async (payload) => {
@@ -785,10 +786,13 @@ export default function App() {
                   await refreshAll();
                   return res.project;
                 }}
-                onRenderMp4={async (projectId) => {
+                onRenderMp4={async (projectId, watermark) => {
                   const res = await apiRequest<{ project: StudioProject }>(
                     `/api/studio/projects/${projectId}/render`,
-                    { method: 'POST' }
+                    {
+                      method: 'POST',
+                      body: JSON.stringify(watermark ? { watermark } : {}),
+                    }
                   );
                   await refreshAll();
                   return res.project;

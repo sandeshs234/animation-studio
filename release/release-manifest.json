@@ -1,7 +1,7 @@
 {
   "product": "Local AI Workstation Hub",
   "version": "1.0.0",
-  "generatedAt": "2026-12-13T10:24:35.062Z",
+  "generatedAt": "2026-12-13T10:39:53.241Z",
   "oneClickInstallerNote": "Double-click Local-AI-Workstation-Setup.cmd (online 1-click PC install) or extract Local-AI-Workstation-Portable.zip and run INSTALL-WORKSTATION.bat. Run Hub/desktop/installer/BUILD-WINDOWS-EXE.bat on Windows to compile Setup.exe.",
   "artifacts": [
     {
@@ -9,8 +9,8 @@
       "filename": "Local-AI-Workstation-Setup.cmd",
       "description": "Double-click bootstrapper that downloads & SHA256-verifies the full app, installs Node.js 22 + FFmpeg if missing, creates Desktop/Start Menu shortcuts, and launches the studio.",
       "sizeBytes": 14687,
-      "sha256": "1db4379043e54226ac0acf7abcee27253ff1f157c063c096d0968b438f6f69ca",
-      "generatedAt": "2026-12-13T10:24:35.062Z",
+      "sha256": "869ed00d22f5f849df87dc6152b09ab6f67a8fabac21d50d4f34ef23a8d8e68c",
+      "generatedAt": "2026-12-13T10:39:53.241Z",
       "downloadUrl": "/api/release/one-click-installer",
       "available": true
     },
@@ -18,9 +18,9 @@
       "name": "Full-Stack Portable Edition (Windows 11)",
       "filename": "Local-AI-Workstation-Portable.zip",
       "description": "Standalone full-stack server.mjs + dist UI + INSTALL-WORKSTATION.bat 1-click setup + START/STOP/UNINSTALL scripts + Inno Setup .iss + docs.",
-      "sizeBytes": 4990760,
-      "sha256": "37e1ee684fa139e6175dbf9bb27016ca9e261b72bee1501d4a7e9a7eb4340daf",
-      "generatedAt": "2026-12-13T10:24:35.062Z",
+      "sizeBytes": 6015261,
+      "sha256": "8cfef58bbd1b05d929f3b909b53c1deedcd8dbb03df89e78541d99339ecf7cef",
+      "generatedAt": "2026-12-13T10:39:53.241Z",
       "downloadUrl": "/api/release/download/Local-AI-Workstation-Portable.zip",
       "available": true
     },
@@ -28,9 +28,9 @@
       "name": "Complete Source Code Archive",
       "filename": "Local-AI-Workstation-Source.zip",
       "description": "Full React + TypeScript + Express + SQLite + Python FastAPI + automated test suite source archive.",
-      "sizeBytes": 650311,
-      "sha256": "8f6f2168acf1b2accffe8bebec50dc229eb080d04e999ab87f225075f694104a",
-      "generatedAt": "2026-12-13T10:24:35.062Z",
+      "sizeBytes": 669808,
+      "sha256": "c991f1965991f2ac18e57103c2edd4fc1d448ec15da9c8b228f86e985b703ae4",
+      "generatedAt": "2026-12-13T10:39:53.241Z",
       "downloadUrl": "/api/release/download/Local-AI-Workstation-Source.zip",
       "available": true
     },
@@ -39,8 +39,8 @@
       "filename": "SHA256SUMS.txt",
       "description": "Cryptographic SHA256 verification file for release packages.",
       "sizeBytes": 198,
-      "sha256": "c9dc6f37d287e03b72c71a67c74b0406dfa857450a10fadc243c457ecbb19f0d",
-      "generatedAt": "2026-12-13T10:24:35.062Z",
+      "sha256": "09781ef739320e80c640edf74b423289e0adfb2c75a39ea097f9259393816b0f",
+      "generatedAt": "2026-12-13T10:39:53.241Z",
       "downloadUrl": "/api/release/download/SHA256SUMS.txt",
       "available": true
     }

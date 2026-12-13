@@ -30,7 +30,9 @@ import {
 import { apiRequest } from '../lib/api';
 import {
   AssetRecord,
+  BrandWatermarkConfig,
   CharacterRig,
+  DEFAULT_BRAND_WATERMARK,
   EnvironmentPreset,
   ProjectCreditEntry,
   ProjectPublishPack,
@@ -44,6 +46,7 @@ import {
 } from '../types/workstation';
 import { PuppetPreview } from './PuppetPreview';
 import { AnimatorStageCanvas } from './AnimatorStageCanvas';
+import { WatermarkSettingsPanel } from './WatermarkSettingsPanel';
 
 export type StudioTabId =
   | 'stage'
@@ -63,6 +66,7 @@ interface VideoStudioViewProps {
   environments?: EnvironmentPreset[];
   soundLibrary?: SoundEffectItem[];
   activeProjectId?: string | null;
+  defaultWatermark?: BrandWatermarkConfig;
   onSelectProject?: (id: string) => void;
   forcedTab?: StudioTabId;
   onCreatePlan: (payload: {
@@ -82,7 +86,7 @@ interface VideoStudioViewProps {
     characterIds: string[];
     assetIds?: string[];
   }) => Promise<StudioProject>;
-  onRenderMp4: (projectId: string) => Promise<StudioProject>;
+  onRenderMp4: (projectId: string, watermark?: BrandWatermarkConfig) => Promise<StudioProject>;
   onRefresh?: () => Promise<void>;
 }
 
@@ -105,6 +109,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   environments = [],
   soundLibrary = [],
   activeProjectId = null,
+  defaultWatermark,
   onSelectProject,
   forcedTab,
   onCreatePlan,
@@ -508,14 +513,19 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     );
   };
 
-  const handleRender = async () => {
+  const handleRender = async (overrideWatermark?: BrandWatermarkConfig) => {
     if (!activeProject) return;
     setRendering(true);
     setRenderError(null);
     try {
-      const updated = await onRenderMp4(activeProject.id);
+      const wm = overrideWatermark ?? activeProject.watermark ?? defaultWatermark;
+      const updated = await onRenderMp4(activeProject.id, wm);
       setActiveProject(updated);
-      setStatusNotice('Rendered real MP4 via FFmpeg.');
+      setStatusNotice(
+        wm?.enabled
+          ? `Rendered MP4 via FFmpeg with brand watermark (${Math.round((wm.opacity ?? 0.72) * 100)}% opacity).`
+          : 'Rendered real MP4 via FFmpeg.'
+      );
     } catch (err) {
       setRenderError(err instanceof Error ? err.message : 'FFmpeg render failed');
     } finally {
@@ -793,7 +803,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             <Mic className="w-3.5 h-3.5" /> {autoCasting ? 'Casting...' : 'Auto-Cast Nepali Voices'}
           </button>
           <button
-            onClick={handleRender}
+            onClick={() => void handleRender()}
             disabled={rendering}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950"
           >
@@ -837,7 +847,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             { id: 'storyboard', label: 'Storyboard & Director', icon: LayoutGrid },
             { id: 'environments', label: 'Environments & Props', icon: Trees },
             { id: 'research', label: 'Story Research', icon: Search },
-            { id: 'editor', label: 'Video Editor', icon: Scissors },
+            { id: 'editor', label: 'Video Editor & Export', icon: Scissors },
             { id: 'post', label: 'Subtitles & Credits', icon: Subtitles },
             { id: 'qc', label: 'Quality Control', icon: ShieldCheck },
           ] as const
@@ -1881,6 +1891,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               </div>
             ))}
           </div>
+
+          <WatermarkSettingsPanel
+            value={activeProject.watermark || defaultWatermark || DEFAULT_BRAND_WATERMARK}
+            aspectRatio={activeProject.aspectRatio}
+            saving={savingProject}
+            rendering={rendering}
+            saveLabel="Save to Project Export"
+            onChange={(nextWm) => setActiveProject({ ...activeProject, watermark: nextWm })}
+            onSave={(nextWm) => saveProjectPatch({ watermark: nextWm }, 'Saved brand watermark settings to project.')}
+            onRenderWithWatermark={(nextWm) => handleRender(nextWm)}
+          />
         </div>
       )}
 

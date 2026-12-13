@@ -17,6 +17,7 @@ import {
   AuditLogEntry,
   BackupRecord,
   BackupRestoreResult,
+  DEFAULT_BRAND_WATERMARK,
   DensityMode,
   HardwareTelemetry,
   IntegrationItem,
@@ -28,6 +29,7 @@ import {
   WorkstationSettings,
 } from '../types/workstation';
 import { formatBytes, formatMb, formatShortTime } from '../lib/api';
+import { WatermarkSettingsPanel } from './WatermarkSettingsPanel';
 
 /* 1. RUNTIME MANAGER */
 export const RuntimeManagerView: React.FC<{
@@ -544,6 +546,19 @@ export const SettingsView: React.FC<{
           </button>
         </div>
       </div>
+
+      <WatermarkSettingsPanel
+        value={draft.watermark || DEFAULT_BRAND_WATERMARK}
+        onChange={(wm) => setDraft({ ...draft, watermark: wm })}
+        onSave={async (wm) => {
+          setDraft({ ...draft, watermark: wm });
+          await onSaveSettings({ watermark: wm });
+          setSavedMsg('Default export watermark settings saved to SQLite.');
+        }}
+        title="Default Export Brand Watermark Settings"
+        subtitle="Global default logo badge, corner placement, and opacity applied across Video Studio and Auto Builder MP4 exports."
+        saveLabel="Save Default Watermark"
+      />
     </form>
   );
 };

@@ -1,10 +1,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createWorkstationApp } from '../server/app.js';
 import { buildPortableRelease } from '../server/portable-builder.js';
+import {
+  renderStudioBadgePng,
+  sanitizeWatermarkConfig,
+} from '../server/watermark.js';
 import {
   expandAssetQuery,
   sanitizeSvgContent,
@@ -1496,5 +1501,250 @@ describe('Backend API, SQLite Persistence, Video Studio, and Release Packaging',
     const finalBoot = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
     expect(finalBoot.autonomousRuns.some((r: { id: string; status: string }) => r.id === run.id && r.status === 'completed')).toBe(true);
   }, 60000);
+
+  it('embeds brand watermark studio badges and custom uploaded logos with adjustable opacity onto rendered MP4 outputs', async () => {
+    // Helper: create a solid RGBA PNG data URL without external image libraries
+    const buildSolidPngDataUrl = (w: number, h: number, r: number, g: number, b: number, a = 255): string => {
+      const crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[n] = c >>> 0;
+      }
+      const crc32 = (buf: Buffer) => {
+        let c = 0xffffffff;
+        for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const chunk = (type: string, data: Buffer) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length, 0);
+        const t = Buffer.from(type, 'ascii');
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+        return Buffer.concat([len, t, data, crc]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(w, 0);
+      ihdr.writeUInt32BE(h, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 6;
+      const stride = w * 4;
+      const raw = Buffer.alloc(h * (1 + stride));
+      for (let y = 0; y < h; y++) {
+        const row = y * (1 + stride);
+        raw[row] = 0;
+        for (let x = 0; x < w; x++) {
+          const px = row + 1 + x * 4;
+          raw[px] = r;
+          raw[px + 1] = g;
+          raw[px + 2] = b;
+          raw[px + 3] = a;
+        }
+      }
+      const png = Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', zlib.deflateSync(raw)),
+        chunk('IEND', Buffer.alloc(0)),
+      ]);
+      return `data:image/png;base64,${png.toString('base64')}`;
+    };
+
+    const magentaLogoUrl = buildSolidPngDataUrl(64, 64, 255, 0, 255, 255);
+
+    // 1. Unit checks: sanitizeWatermarkConfig clamps & blocks invalid SVG/HTTP logos, renderStudioBadgePng produces valid PNG
+    const sanitized = sanitizeWatermarkConfig({
+      enabled: true,
+      logoMode: 'custom_image',
+      logoDataUrl: 'data:image/svg+xml;utf8,<svg><script>alert(1)</script></svg>',
+      badgeText: 'Muna Studio!!<script>',
+      opacity: 2.5,
+      scalePct: 99,
+      marginPx: 1,
+      position: 'top_left',
+    });
+    expect(sanitized.logoDataUrl).toBeUndefined();
+    expect(sanitized.opacity).toBe(1);
+    expect(sanitized.scalePct).toBe(35);
+    expect(sanitized.marginPx).toBe(4);
+    expect(sanitized.badgeText).not.toContain('<');
+
+    const badgePng = renderStudioBadgePng({
+      ...sanitized,
+      logoMode: 'studio_badge',
+      badgeText: 'KATHMANDU',
+    });
+    expect(badgePng.subarray(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]));
+
+    // 2. Settings persistence + import sanitization
+    const setRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        watermark: {
+          enabled: true,
+          logoMode: 'studio_badge',
+          badgeText: 'Nepal Toons',
+          badgeColorHex: '#10B981',
+          position: 'bottom_right',
+          opacity: 0.65,
+          scalePct: 18,
+          marginPx: 24,
+        },
+      }),
+    });
+    expect(setRes.status).toBe(200);
+    const bootAfterSet = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+    expect(bootAfterSet.settings.watermark.enabled).toBe(true);
+    expect(bootAfterSet.settings.watermark.badgeText).toBe('Nepal Toons');
+    expect(bootAfterSet.settings.watermark.opacity).toBe(0.65);
+
+    // 3. Studio Engine FFmpeg MP4 Pixel Verification (none vs 0.35 vs 0.95 opacity custom magenta logo at top_left)
+    const planRes = await fetch(`${baseUrl}/api/studio/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Watermark Pixel Test',
+        creationMode: 'title',
+        language: 'english',
+        aspectRatio: '16:9',
+        targetDurationSec: 4,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const { project } = await planRes.json();
+
+    const extractTopLeftCornerStats = (mp4Path: string): { avgR: number; avgG: number; avgB: number } => {
+      // Sample a 120x120 crop anchored at x=24, y=24 after t=1s (where scaled top_left logo sits at margin 16px, width ~256px)
+      const rgb = execFileSync('ffmpeg', [
+        '-y',
+        '-ss',
+        '1.0',
+        '-i',
+        mp4Path,
+        '-vf',
+        'crop=120:120:24:24',
+        '-vframes',
+        '1',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgb24',
+        'pipe:1',
+      ]);
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      const pxCount = Math.floor(rgb.length / 3);
+      for (let i = 0; i < pxCount * 3; i += 3) {
+        sumR += rgb[i];
+        sumG += rgb[i + 1];
+        sumB += rgb[i + 2];
+      }
+      return {
+        avgR: sumR / pxCount,
+        avgG: sumG / pxCount,
+        avgB: sumB / pxCount,
+      };
+    };
+
+    const renderBaseRes = await fetch(`${baseUrl}/api/studio/projects/${project.id}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        watermark: { enabled: false },
+      }),
+    });
+    expect(renderBaseRes.status).toBe(200);
+    const baseStats = extractTopLeftCornerStats((await renderBaseRes.json()).project.outputVideoPath);
+
+    const renderLowOpacityRes = await fetch(`${baseUrl}/api/studio/projects/${project.id}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        watermark: {
+          enabled: true,
+          logoMode: 'custom_image',
+          logoDataUrl: magentaLogoUrl,
+          logoFilename: 'magenta.png',
+          position: 'top_left',
+          opacity: 0.35,
+          scalePct: 20,
+          marginPx: 16,
+        },
+      }),
+    });
+    expect(renderLowOpacityRes.status).toBe(200);
+    const lowProj = (await renderLowOpacityRes.json()).project;
+    expect(lowProj.watermark.enabled).toBe(true);
+    expect(lowProj.watermark.opacity).toBe(0.35);
+    const lowStats = extractTopLeftCornerStats(lowProj.outputVideoPath);
+
+    const renderHighOpacityRes = await fetch(`${baseUrl}/api/studio/projects/${project.id}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        watermark: {
+          enabled: true,
+          logoMode: 'custom_image',
+          logoDataUrl: magentaLogoUrl,
+          logoFilename: 'magenta.png',
+          position: 'top_left',
+          opacity: 0.95,
+          scalePct: 20,
+          marginPx: 16,
+        },
+      }),
+    });
+    expect(renderHighOpacityRes.status).toBe(200);
+    const highStats = extractTopLeftCornerStats((await renderHighOpacityRes.json()).project.outputVideoPath);
+
+    // Pure magenta (#FF00FF) lifts R & B and suppresses G compared to unwatermarked frame,
+    // and 0.95 opacity must pull corner pixels closer to magenta than 0.35 opacity.
+    const magentaScore = (s: { avgR: number; avgG: number; avgB: number }) => (s.avgR + s.avgB) / 2 - s.avgG;
+    expect(magentaScore(lowStats)).toBeGreaterThan(magentaScore(baseStats) + 15);
+    expect(magentaScore(highStats)).toBeGreaterThan(magentaScore(lowStats) + 25);
+
+    // 4. Autonomous Director run with studio_badge watermark persists config and exports FFprobe-verified MP4
+    const autoWmRes = await fetch(`${baseUrl}/api/autobuilder/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Muna Watermarked Short',
+        inputMode: 'idea',
+        productionMode: 'full_auto',
+        storyInput: 'Muna waves happily in the mountain village before sunset.',
+        preferredLanguage: 'english',
+        aspectRatio: '16:9',
+        qualityPreset: 'preview_480p',
+        targetDurationSec: 8,
+        watermark: {
+          enabled: true,
+          logoMode: 'studio_badge',
+          badgeText: 'Muna Studio',
+          badgeColorHex: '#F59E0B',
+          position: 'top_right',
+          opacity: 0.8,
+          scalePct: 16,
+          marginPx: 18,
+        },
+      }),
+    });
+    expect(autoWmRes.status).toBe(201);
+    const autoWmJson = await autoWmRes.json();
+    expect(autoWmJson.run.status).toBe('completed');
+    expect(autoWmJson.run.watermark.enabled).toBe(true);
+    expect(autoWmJson.run.watermark.badgeText).toBe('Muna Studio');
+    expect(autoWmJson.run.qcReport.ffprobe16x9.videoCodec).toBe('h264');
+    expect(autoWmJson.run.qcReport.ffprobe16x9.audioCodec).toBe('aac');
+
+    // Reset default watermark back to clean disabled default for remaining tests
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ watermark: { enabled: false } }),
+    });
+  }, 45000);
 });
 

@@ -6,6 +6,7 @@ import {
   AssetRecord,
   BrainGenerateResult,
   BrainMemoryItem,
+  BrandWatermarkConfig,
   CharacterReadinessReport,
   CharacterRig,
   ProductionStage,
@@ -21,6 +22,7 @@ import {
 import { detectBinary } from './hardware.js';
 import { validateExternalUrl } from './security.js';
 import { nepaliToPhoneticBreakdown, synthesizeProjectVoiceoverWav } from './tts-engine.js';
+import { buildWatermarkFilterStep, materializeWatermarkImage } from './watermark.js';
 import {
   BONE_SEGMENTS,
   DEFAULT_AUTO_SQUASH_STRETCH,
@@ -1280,6 +1282,7 @@ async function runFfmpegRenderPass(params: {
   bgmWavPath: string;
   srtPath: string;
   burnSubtitles: boolean;
+  watermark?: { imagePath: string; config: BrandWatermarkConfig } | null;
 }): Promise<void> {
   const fps = 10;
   const frameW = params.outWidth < params.outHeight ? 270 : 480;
@@ -1298,6 +1301,16 @@ async function runFfmpegRenderPass(params: {
     ? `scale=${params.outWidth}:${params.outHeight}:flags=lanczos,subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H0010141E,Outline=1,MarginV=22'`
     : `scale=${params.outWidth}:${params.outHeight}:flags=lanczos`;
 
+  const videoGraph = params.watermark
+    ? `[0:v]${vf}[base];${buildWatermarkFilterStep({
+        baseLabel: 'base',
+        wmInputIndex: 3,
+        outLabel: 'v',
+        outWidth: params.outWidth,
+        config: params.watermark.config,
+      })}`
+    : `[0:v]${vf}[v]`;
+
   await new Promise<void>((resolve, reject) => {
     const args = [
       '-y',
@@ -1307,7 +1320,8 @@ async function runFfmpegRenderPass(params: {
       '-i', 'pipe:0',
       '-i', params.voiceWavPath,
       '-i', params.bgmWavPath,
-      '-filter_complex', `[0:v]${vf}[v];[1:a]volume=${dlgVol.toFixed(2)}[a1];[2:a]volume=${bgmVol.toFixed(2)}[a2];[a1][a2]amix=inputs=2:duration=shortest:normalize=0[a]`,
+      ...(params.watermark ? ['-i', params.watermark.imagePath] : []),
+      '-filter_complex', `${videoGraph};[1:a]volume=${dlgVol.toFixed(2)}[a1];[2:a]volume=${bgmVol.toFixed(2)}[a2];[a1][a2]amix=inputs=2:duration=shortest:normalize=0[a]`,
       '-map', '[v]',
       '-map', '[a]',
       '-c:v', 'libx264',
@@ -1367,6 +1381,7 @@ export async function renderProjectWithFfmpeg(params: {
   outputDir: string;
   voices?: VoiceProfile[];
   characters?: CharacterRig[];
+  watermark?: BrandWatermarkConfig;
 }): Promise<{
   filePath: string;
   filename: string;
@@ -1389,6 +1404,7 @@ export async function renderProjectWithFfmpeg(params: {
   const bgmPath = synthesizeBgmWav(path.join(tmpDir, `${safeSlug}-bgm.wav`), totalDur + 1);
   const srtPath = path.join(tmpDir, `${safeSlug}.srt`);
   fs.writeFileSync(srtPath, exportProjectSrt(params.project, params.project.language === 'english' ? 'english' : 'bilingual'), 'utf8');
+  const watermarkAsset = materializeWatermarkImage(params.watermark || params.project.watermark, tmpDir, safeSlug);
 
   const renderVariant = async (w: number, h: number, tag: string) => {
     const filename = `${safeSlug}_${tag}.mp4`;
@@ -1404,6 +1420,7 @@ export async function renderProjectWithFfmpeg(params: {
         bgmWavPath: bgmPath,
         srtPath,
         burnSubtitles: true,
+        watermark: watermarkAsset,
       });
     } catch {
       await runFfmpegRenderPass({
@@ -1416,6 +1433,7 @@ export async function renderProjectWithFfmpeg(params: {
         bgmWavPath: bgmPath,
         srtPath,
         burnSubtitles: false,
+        watermark: watermarkAsset,
       });
     }
     return { filename, filePath };

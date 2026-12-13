@@ -80,6 +80,34 @@ export interface HardwareTelemetry {
   };
 }
 
+export type WatermarkPosition = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right' | 'center';
+
+export interface BrandWatermarkConfig {
+  enabled: boolean;
+  logoMode: 'studio_badge' | 'custom_image';
+  logoDataUrl?: string;
+  logoFilename?: string;
+  badgeText: string;
+  badgeSubtext?: string;
+  badgeColorHex: string;
+  position: WatermarkPosition;
+  opacity: number; // 0.1 to 1.0
+  scalePct: number; // 8 to 32 (% of output frame width)
+  marginPx: number; // 8 to 64 px
+}
+
+export const DEFAULT_BRAND_WATERMARK: BrandWatermarkConfig = {
+  enabled: false,
+  logoMode: 'studio_badge',
+  badgeText: 'AI Studio Hub',
+  badgeSubtext: 'Original Production',
+  badgeColorHex: '#06B6D4',
+  position: 'top_right',
+  opacity: 0.72,
+  scalePct: 16,
+  marginPx: 20,
+};
+
 export interface WorkstationSettings {
   theme: ThemeMode;
   accent: AccentColor;
@@ -99,6 +127,7 @@ export interface WorkstationSettings {
   firstRunCompleted: boolean;
   protectedPaths: string[];
   workstationVersion: string;
+  watermark?: BrandWatermarkConfig;
 }
 
 export type AppCategory =
@@ -727,6 +756,7 @@ export interface StudioProject {
     ambiencePct: number;
     musicPct: number;
   };
+  watermark?: BrandWatermarkConfig;
   continuityVerified: boolean;
   createdAt: string;
   updatedAt: string;
@@ -1246,6 +1276,7 @@ export interface AutonomousProductionRun {
   qualityPreset: '1080p' | '720p' | 'preview_480p';
   targetDurationSec: number;
   animationStyle: string;
+  watermark?: BrandWatermarkConfig;
   status: 'running' | 'paused' | 'cancelled' | 'completed' | 'failed';
   pauseRequested: boolean;
   cancelRequested: boolean;

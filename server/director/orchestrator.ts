@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   AutoStageId,
   AutonomousProductionRun,
+  BrandWatermarkConfig,
   DirectorAgentId,
   StudioProject,
 } from '../../src/types/workstation.js';
@@ -45,6 +46,7 @@ export function createInitialAutonomousRun(params: {
   qualityPreset: AutonomousProductionRun['qualityPreset'];
   targetDurationSec: number;
   animationStyle: string;
+  watermark?: BrandWatermarkConfig;
 }): AutonomousProductionRun {
   const now = new Date().toISOString();
   const id = `autorun-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -61,6 +63,7 @@ export function createInitialAutonomousRun(params: {
     qualityPreset: params.qualityPreset,
     targetDurationSec: Math.max(12, Math.min(180, params.targetDurationSec || 24)),
     animationStyle: params.animationStyle || '2D Reusable Puppet Rig',
+    watermark: params.watermark,
     status: 'running',
     pauseRequested: false,
     cancelRequested: false,
@@ -263,6 +266,7 @@ export async function executeAutonomousProductionPipeline(params: {
         outputVideoVerticalUrl: null,
         outputVideoPath: null,
         audioMix: { dialoguePct: 90, ambiencePct: 35, musicPct: 22 },
+        watermark: run.watermark,
         continuityVerified: true,
         createdAt: now,
         updatedAt: now,

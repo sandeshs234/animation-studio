@@ -10,6 +10,7 @@ import {
   BackupRecord,
   BrainMemoryItem,
   CharacterRig,
+  DEFAULT_BRAND_WATERMARK,
   DownloadJob,
   EnvironmentPreset,
   IntegrationItem,
@@ -63,6 +64,7 @@ export const DEFAULT_SETTINGS: WorkstationSettings = {
   firstRunCompleted: false,
   protectedPaths: ['D:\\video agent'],
   workstationVersion: '1.0.0',
+  watermark: { ...DEFAULT_BRAND_WATERMARK },
 };
 
 export class WorkstationDB {
@@ -502,8 +504,13 @@ export class WorkstationDB {
     const row = this.db
       .prepare('SELECT value FROM kv_settings WHERE key = ?')
       .get('workstation_settings') as { value: string } | undefined;
-    if (!row) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(row.value) };
+    if (!row) return { ...DEFAULT_SETTINGS, watermark: { ...DEFAULT_BRAND_WATERMARK } };
+    const parsed = JSON.parse(row.value) as Partial<WorkstationSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      watermark: { ...DEFAULT_BRAND_WATERMARK, ...(parsed.watermark || {}) },
+    };
   }
 
   saveSettings(settings: WorkstationSettings): void {

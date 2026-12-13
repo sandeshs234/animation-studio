@@ -104,6 +104,7 @@ import {
   inspectProductionPreflight,
   installDependencyInCatalog,
 } from './director/preflight.js';
+import { sanitizeWatermarkConfig } from './watermark.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -367,6 +368,10 @@ export function createWorkstationApp(options?: {
     const updated: WorkstationSettings = {
       ...current,
       ...incoming,
+      watermark:
+        incoming.watermark !== undefined
+          ? sanitizeWatermarkConfig(incoming.watermark, current.watermark)
+          : current.watermark,
       protectedPaths: ['D:\\video agent'],
     };
     db.saveSettings(updated);
@@ -399,9 +404,14 @@ export function createWorkstationApp(options?: {
     if (!payload?.settings || typeof payload.settings !== 'object') {
       return res.status(400).json({ error: 'Invalid configuration JSON' });
     }
+    const current = db.getSettings();
     const next: WorkstationSettings = {
-      ...db.getSettings(),
+      ...current,
       ...payload.settings,
+      watermark:
+        payload.settings.watermark !== undefined
+          ? sanitizeWatermarkConfig(payload.settings.watermark, current.watermark)
+          : current.watermark,
       protectedPaths: ['D:\\video agent'],
     };
     if (isProtectedSystemPath(next.storageRoot) || isProtectedSystemPath(next.modelsDir)) {
@@ -2729,6 +2739,9 @@ export function createWorkstationApp(options?: {
       outputVideoVerticalUrl: null,
       outputVideoPath: null,
       audioMix: { dialoguePct: 85, ambiencePct: 35, musicPct: 25 },
+      watermark: (body as { watermark?: StudioProject['watermark'] }).watermark
+        ? sanitizeWatermarkConfig((body as { watermark?: StudioProject['watermark'] }).watermark, settings.watermark)
+        : settings.watermark,
       continuityVerified: true,
       createdAt: now,
       updatedAt: now,
@@ -2763,6 +2776,10 @@ export function createWorkstationApp(options?: {
     const updated: StudioProject = {
       ...existing,
       ...projectPatch,
+      watermark:
+        projectPatch.watermark !== undefined
+          ? sanitizeWatermarkConfig(projectPatch.watermark, existing.watermark || db.getSettings().watermark)
+          : existing.watermark,
       id: existing.id,
       updatedAt: now,
     };
@@ -3510,13 +3527,19 @@ export function createWorkstationApp(options?: {
     db.upsertTask(task);
 
     try {
+      const reqWatermark = (req.body as { watermark?: StudioProject['watermark'] } | undefined)?.watermark;
+      const effectiveWatermark = reqWatermark
+        ? sanitizeWatermarkConfig(reqWatermark, project.watermark || db.getSettings().watermark)
+        : sanitizeWatermarkConfig(project.watermark || db.getSettings().watermark);
       const rendered = await renderProjectWithFfmpeg({
         project,
         outputDir,
         voices: db.getVoices(),
         characters: db.getCharacters(),
+        watermark: effectiveWatermark,
       });
       const doneAt = new Date().toISOString();
+      project.watermark = effectiveWatermark;
       project.stages = buildStages(25);
       project.status = 'completed';
       project.progress = 100;
@@ -3929,6 +3952,7 @@ export function createWorkstationApp(options?: {
       qualityPreset?: AutonomousProductionRun['qualityPreset'];
       targetDurationSec?: number;
       animationStyle?: string;
+      watermark?: AutonomousProductionRun['watermark'];
       asyncExecution?: boolean;
       stopAfterStoryboardForProControl?: boolean;
     };
@@ -3937,6 +3961,10 @@ export function createWorkstationApp(options?: {
     if (!userPrompt) {
       return res.status(400).json({ error: 'Provide at least a story title, story idea, complete story, or natural-language prompt.' });
     }
+
+    const effectiveRunWatermark = body?.watermark
+      ? sanitizeWatermarkConfig(body.watermark, db.getSettings().watermark)
+      : sanitizeWatermarkConfig(db.getSettings().watermark);
 
     const run = createInitialAutonomousRun({
       title: String(body?.title || userPrompt.slice(0, 48) || 'Autonomous Story').trim(),
@@ -3949,6 +3977,7 @@ export function createWorkstationApp(options?: {
       qualityPreset: body?.qualityPreset || '1080p',
       targetDurationSec: Number(body?.targetDurationSec) || 24,
       animationStyle: String(body?.animationStyle || '2D Reusable Puppet Rig'),
+      watermark: effectiveRunWatermark,
     });
     db.upsertAutonomousRun(run);
 

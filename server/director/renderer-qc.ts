@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import {
   AutoQCReport,
   AutonomousProductionRun,
+  BrandWatermarkConfig,
   CharacterRig,
   DialogueTurn,
   DirectorSceneDirective,
@@ -25,6 +26,7 @@ import {
 import { detectBinary } from '../hardware.js';
 import { exportProjectSrt } from '../studio-engine.js';
 import { nepaliToPhoneticBreakdown } from '../tts-engine.js';
+import { buildWatermarkFilterStep, materializeWatermarkImage } from '../watermark.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -683,6 +685,7 @@ async function encodeMp4FromSceneStream(params: {
   sceneVisemes: Map<string, VisemeInterval[]>;
   srtPath: string;
   burnSubtitles: boolean;
+  watermark?: { imagePath: string; config: BrandWatermarkConfig } | null;
 }): Promise<{ sceneVariances: Map<string, number> }> {
   const fps = 12;
   const frameW = params.outWidth < params.outHeight ? 270 : 480;
@@ -709,6 +712,25 @@ async function encodeMp4FromSceneStream(params: {
 
   try {
     await new Promise<void>((resolve, reject) => {
+      const filterArgs = params.watermark
+        ? [
+            '-i',
+            params.watermark.imagePath,
+            '-filter_complex',
+            `[0:v]${vf}[base];${buildWatermarkFilterStep({
+              baseLabel: 'base',
+              wmInputIndex: 2,
+              outLabel: 'v',
+              outWidth: params.outWidth,
+              config: params.watermark.config,
+            })}`,
+            '-map',
+            '[v]',
+            '-map',
+            '1:a',
+          ]
+        : ['-vf', vf, '-map', '0:v', '-map', '1:a'];
+
       const args = [
         '-y',
         '-f', 'image2pipe',
@@ -716,9 +738,7 @@ async function encodeMp4FromSceneStream(params: {
         '-r', String(fps),
         '-i', 'pipe:0',
         '-i', masterWavPath,
-        '-vf', vf,
-        '-map', '0:v',
-        '-map', '1:a',
+        ...filterArgs,
         '-c:v', 'libx264',
         '-preset', 'ultrafast',
         '-pix_fmt', 'yuv420p',
@@ -892,6 +912,16 @@ export async function renderAndVerifyAutonomousProduction(params: {
         ? { w: 720, h: 1280 }
         : { w: 1080, h: 1920 };
 
+  const watermarkAsset = materializeWatermarkImage(run.watermark || project.watermark, cacheDir, run.id.replace(/[^a-zA-Z0-9_-]/g, '_'));
+  if (watermarkAsset) {
+    onLog(
+      'Agent 11 · Video Editor',
+      'video_editing',
+      'info',
+      `Applying brand watermark (${watermarkAsset.config.logoMode === 'custom_image' ? 'custom logo' : watermarkAsset.config.badgeText} @ ${Math.round(watermarkAsset.config.opacity * 100)}% opacity, ${watermarkAsset.config.position}).`
+    );
+  }
+
   let video16x9Path: string | undefined;
   let video16x9Filename: string | undefined;
   let video9x16Path: string | undefined;
@@ -913,6 +943,7 @@ export async function renderAndVerifyAutonomousProduction(params: {
         sceneVisemes,
         srtPath,
         burnSubtitles: true,
+        watermark: watermarkAsset,
       });
       variances = res.sceneVariances;
     } catch {
@@ -927,6 +958,7 @@ export async function renderAndVerifyAutonomousProduction(params: {
         sceneVisemes,
         srtPath,
         burnSubtitles: false,
+        watermark: watermarkAsset,
       });
       variances = res.sceneVariances;
     }
