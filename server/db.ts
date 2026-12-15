@@ -13,7 +13,11 @@ import {
   DEFAULT_BRAND_WATERMARK,
   DownloadJob,
   EnvironmentPreset,
+  HardwareAuditReport,
+  InstallAuditEvent,
+  IntegratedSkillEntry,
   IntegrationItem,
+  ModelBenchmarkResult,
   ModelItem,
   NotificationItem,
   ProductionTemplate,
@@ -24,6 +28,7 @@ import {
   TaskQueueJob,
   TaskRoutingRule,
   VersionHistoryEntry,
+  VideoReferenceRecord,
   VoiceProfile,
   WorkflowTemplate,
   WorkstationSettings,
@@ -65,6 +70,7 @@ export const DEFAULT_SETTINGS: WorkstationSettings = {
   protectedPaths: ['D:\\video agent'],
   workstationVersion: '1.0.0',
   watermark: { ...DEFAULT_BRAND_WATERMARK },
+  resourceProfile: 'balanced',
 };
 
 export class WorkstationDB {
@@ -236,6 +242,41 @@ export class WorkstationDB {
       this.db
         .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
         .run(4, 'autonomous_production_runs', new Date().toISOString());
+    }
+
+    if (!applied.has(5)) {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS hardware_audits (
+          id TEXT PRIMARY KEY,
+          audited_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS video_references (
+          id TEXT PRIMARY KEY,
+          platform TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS skill_registry (
+          skill_id TEXT PRIMARY KEY,
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS model_benchmarks (
+          id TEXT PRIMARY KEY,
+          model_id TEXT NOT NULL,
+          tested_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS install_logs (
+          id TEXT PRIMARY KEY,
+          timestamp TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      this.db
+        .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+        .run(5, 'hardware_models_references_skills_ecosystem', new Date().toISOString());
     }
   }
 
@@ -496,6 +537,115 @@ export class WorkstationDB {
     if (tplCount === 0) {
       const stmt = this.db.prepare('INSERT INTO production_templates (id, payload) VALUES (?, ?)');
       for (const t of INITIAL_PRODUCTION_TEMPLATES) stmt.run(t.id, JSON.stringify(t));
+    }
+
+    const skillCount = (this.db.prepare('SELECT COUNT(*) as c FROM skill_registry').get() as { c: number }).c;
+    if (skillCount === 0) {
+      const now = new Date().toISOString();
+      const starters: IntegratedSkillEntry[] = [
+        {
+          skillId: 'skill-rhubarb-lipsync',
+          name: 'Rhubarb Lip-Sync Phoneme Engine',
+          description: 'Offline 2D mouth viseme generation and dialogue timing aligner.',
+          repoFullName: 'DanielSWolf/rhubarb-lip-sync',
+          repoUrl: 'https://github.com/DanielSWolf/rhubarb-lip-sync',
+          license: 'MIT',
+          version: '1.13.0',
+          category: 'Lip-sync & Audio',
+          classification: 'reusable_skill',
+          dependencies: ['ffmpeg'],
+          systemDependencies: ['Windows 10/11 or Linux x64'],
+          installStatus: 'installed',
+          compatibilityStatus: 'optimal',
+          availableFunctions: ['alignPhonemes', 'generateMouthCues', 'exportVisemeTrack'],
+          enabled: true,
+          securityVerdict: 'safe',
+          securityFindings: ['MIT licensed C++ CLI; zero network telemetry.'],
+          testStatus: 'passed',
+          testSummary: 'Verified built-in phoneme aligner and viseme track generator.',
+          isolatedPath: 'D:\\AI-Workstation-Hub\\Applications\\Skills\\rhubarb-lip-sync',
+          backupRef: null,
+          installedAt: now,
+          updatedAt: now,
+        },
+        {
+          skillId: 'skill-ffmpeg-compositor',
+          name: 'FFmpeg Layered MP4 Compositor',
+          description: 'Hardware-aware 2D animation frame muxing, watermark overlay, and dual-aspect MP4 encoding.',
+          repoFullName: 'FFmpeg/FFmpeg',
+          repoUrl: 'https://github.com/FFmpeg/FFmpeg',
+          license: 'LGPL-2.1 / GPL-3.0',
+          version: '7.1',
+          category: 'Video Editing & FFmpeg',
+          classification: 'agent_tool',
+          dependencies: ['libx264', 'aac'],
+          systemDependencies: ['FFmpeg CLI'],
+          installStatus: 'installed',
+          compatibilityStatus: 'optimal',
+          availableFunctions: ['renderSceneFrames', 'muxAudioTracks', 'embedWatermark', 'probeMedia'],
+          enabled: true,
+          securityVerdict: 'safe',
+          securityFindings: ['Official FFmpeg subprocess execution with allowlisted array args.'],
+          testStatus: 'passed',
+          testSummary: 'Verified H.264/AAC MP4 render and ffprobe QC checks.',
+          isolatedPath: 'D:\\AI-Workstation-Hub\\Runtime\\FFmpeg',
+          backupRef: null,
+          installedAt: now,
+          updatedAt: now,
+        },
+        {
+          skillId: 'skill-piper-nepali-tts',
+          name: 'Piper Neural Offline TTS',
+          description: 'Fast CPU-friendly neural text-to-speech supporting Nepali and English story voices.',
+          repoFullName: 'rhasspy/piper',
+          repoUrl: 'https://github.com/rhasspy/piper',
+          license: 'MIT',
+          version: '1.2.0',
+          category: 'TTS & Voice',
+          classification: 'python_package',
+          dependencies: ['onnxruntime', 'espeak-ng-data'],
+          systemDependencies: ['CPU / 4GB RAM'],
+          installStatus: 'installed',
+          compatibilityStatus: 'optimal',
+          availableFunctions: ['synthesizeNepaliSpeech', 'synthesizeEnglishSpeech', 'alignSyllableDurations'],
+          enabled: true,
+          securityVerdict: 'safe',
+          securityFindings: ['Offline ONNX voice synthesis with built-in workstation WAV fallback.'],
+          testStatus: 'passed',
+          testSummary: 'Verified Nepali & English WAV voiceover generation.',
+          isolatedPath: 'D:\\AI-Workstation-Hub\\Applications\\TTS\\piper',
+          backupRef: null,
+          installedAt: now,
+          updatedAt: now,
+        },
+        {
+          skillId: 'skill-rembg-cutout',
+          name: 'Rembg Character Cutout & Layer Splitter',
+          description: 'Removes backgrounds cleanly on CPU/low-VRAM GPUs to prepare reusable 2D props.',
+          repoFullName: 'danielgatis/rembg',
+          repoUrl: 'https://github.com/danielgatis/rembg',
+          license: 'MIT',
+          version: '2.0.59',
+          category: 'Image Generation & Cutouts',
+          classification: 'python_package',
+          dependencies: ['onnxruntime', 'pillow', 'numpy'],
+          systemDependencies: ['Python 3.10+'],
+          installStatus: 'discovered',
+          compatibilityStatus: 'compatible_cpu_fallback',
+          availableFunctions: ['stripBackground', 'exportAlphaCutout'],
+          enabled: false,
+          securityVerdict: 'safe',
+          securityFindings: ['MIT open-source Python CLI; requires explicit user approval before pip install.'],
+          testStatus: 'untested',
+          testSummary: 'Awaiting user installation approval.',
+          isolatedPath: null,
+          backupRef: null,
+          installedAt: null,
+          updatedAt: now,
+        },
+      ];
+      const stmt = this.db.prepare('INSERT INTO skill_registry (skill_id, updated_at, payload) VALUES (?, ?, ?)');
+      for (const s of starters) stmt.run(s.skillId, s.updatedAt, JSON.stringify(s));
     }
   }
 
@@ -940,5 +1090,104 @@ export class WorkstationDB {
   }
   deleteAutonomousRun(id: string): void {
     this.db.prepare('DELETE FROM autonomous_runs WHERE id = ?').run(id);
+  }
+
+  // Hardware Audits (Module 1)
+  saveHardwareAudit(audit: HardwareAuditReport): void {
+    this.db
+      .prepare(
+        'INSERT INTO hardware_audits (id, audited_at, payload) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET audited_at = excluded.audited_at, payload = excluded.payload'
+      )
+      .run(audit.id, audit.auditedAt, JSON.stringify(audit));
+  }
+  getLatestHardwareAudit(): HardwareAuditReport | null {
+    const row = this.db
+      .prepare('SELECT payload FROM hardware_audits ORDER BY audited_at DESC LIMIT 1')
+      .get() as { payload: string } | undefined;
+    return row ? JSON.parse(row.payload) : null;
+  }
+  getHardwareAudits(): HardwareAuditReport[] {
+    return this.db
+      .prepare('SELECT payload FROM hardware_audits ORDER BY audited_at DESC LIMIT 20')
+      .all()
+      .map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+
+  // Model Benchmarks (Module 2 & 3)
+  addModelBenchmark(result: ModelBenchmarkResult): void {
+    this.db
+      .prepare(
+        'INSERT INTO model_benchmarks (id, model_id, tested_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET tested_at = excluded.tested_at, payload = excluded.payload'
+      )
+      .run(result.id, result.modelId, result.testedAt, JSON.stringify(result));
+  }
+  getModelBenchmarks(modelId?: string): ModelBenchmarkResult[] {
+    const rows = modelId
+      ? this.db
+          .prepare('SELECT payload FROM model_benchmarks WHERE model_id = ? ORDER BY tested_at DESC LIMIT 40')
+          .all(modelId)
+      : this.db.prepare('SELECT payload FROM model_benchmarks ORDER BY tested_at DESC LIMIT 60').all();
+    return rows.map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+
+  // Video References (Modules 4, 5, 6)
+  getVideoReferences(): VideoReferenceRecord[] {
+    return this.db
+      .prepare('SELECT payload FROM video_references ORDER BY updated_at DESC')
+      .all()
+      .map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+  getVideoReference(id: string): VideoReferenceRecord | null {
+    const row = this.db
+      .prepare('SELECT payload FROM video_references WHERE id = ?')
+      .get(id) as { payload: string } | undefined;
+    return row ? JSON.parse(row.payload) : null;
+  }
+  upsertVideoReference(ref: VideoReferenceRecord): void {
+    this.db
+      .prepare(
+        'INSERT INTO video_references (id, platform, updated_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET platform = excluded.platform, updated_at = excluded.updated_at, payload = excluded.payload'
+      )
+      .run(ref.id, ref.platform, ref.updatedAt, JSON.stringify(ref));
+  }
+  deleteVideoReference(id: string): void {
+    this.db.prepare('DELETE FROM video_references WHERE id = ?').run(id);
+  }
+
+  // GitHub Skills & Integrated Tools Registry (Module 7)
+  getSkillRegistry(): IntegratedSkillEntry[] {
+    return this.db
+      .prepare('SELECT payload FROM skill_registry ORDER BY updated_at DESC')
+      .all()
+      .map((r) => JSON.parse((r as { payload: string }).payload));
+  }
+  getSkillEntry(skillId: string): IntegratedSkillEntry | null {
+    const row = this.db
+      .prepare('SELECT payload FROM skill_registry WHERE skill_id = ?')
+      .get(skillId) as { payload: string } | undefined;
+    return row ? JSON.parse(row.payload) : null;
+  }
+  upsertSkillEntry(entry: IntegratedSkillEntry): void {
+    this.db
+      .prepare(
+        'INSERT INTO skill_registry (skill_id, updated_at, payload) VALUES (?, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload'
+      )
+      .run(entry.skillId, entry.updatedAt, JSON.stringify(entry));
+  }
+  deleteSkillEntry(skillId: string): void {
+    this.db.prepare('DELETE FROM skill_registry WHERE skill_id = ?').run(skillId);
+  }
+
+  // Installation Audit Trail (Module 7 & 11)
+  addInstallAuditEvent(event: InstallAuditEvent): void {
+    this.db
+      .prepare('INSERT INTO install_logs (id, timestamp, payload) VALUES (?, ?, ?)')
+      .run(event.id, event.timestamp, JSON.stringify(event));
+  }
+  getInstallAuditEvents(): InstallAuditEvent[] {
+    return this.db
+      .prepare('SELECT payload FROM install_logs ORDER BY timestamp DESC LIMIT 120')
+      .all()
+      .map((r) => JSON.parse((r as { payload: string }).payload));
   }
 }

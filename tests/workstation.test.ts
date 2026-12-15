@@ -4,7 +4,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import { createWorkstationApp } from '../server/app.js';
+import { parseLiveTranslationParams } from '../server/live-translate.js';
 import { buildPortableRelease } from '../server/portable-builder.js';
 import {
   renderStudioBadgePng,
@@ -33,11 +35,14 @@ import {
   clearAllPoles,
   deformPoseTorsoAndLimbs,
   dragPoleVector,
+  EASING_CURVE_OPTIONS,
   enableAllPoles,
   enforceGroundCollision,
   evalCubicBezierPoint,
+  evaluateEasing,
   extractIkFootPlantCurve,
   extractMotionPathArcs,
+  extractOnionSkinGhosts,
   extractSquashStretchCurve,
   flipLimbBend,
   generateProPresetKeyframes,
@@ -46,12 +51,25 @@ import {
   pinFeetToFloor,
   resetMotionArcHandles,
   resolvePoleBendSign,
+  sampleEasingCurvePoints,
   sampleKeyframedPose,
   solveTwoBoneIK,
   toggleLimbPin,
   toggleLimbPole,
   updateKeyframeMotionArcHandle,
 } from '../src/lib/skeletonEngine.js';
+import {
+  buildTimelineRulerTicks,
+  computeFitTimelineFramePx,
+  computeScrollLeftForFrame,
+  computeTimelineZoomPercent,
+  computeVisibleFrameWindow,
+  DEFAULT_TIMELINE_FRAME_PX,
+  formatTimelineTimecode,
+  MAX_TIMELINE_FRAME_PX,
+  MIN_TIMELINE_FRAME_PX,
+  stepTimelineZoom,
+} from '../src/lib/timelineZoom.js';
 
 describe('Security, Path Safety, SVG Sanitizer, and Vault Tests', () => {
   it('blocks path traversal and D:\\video agent protected path', () => {
@@ -105,18 +123,26 @@ describe('Security, Path Safety, SVG Sanitizer, and Vault Tests', () => {
 describe('Backend API, SQLite Persistence, Video Studio, and Release Packaging', () => {
   let tmpDataDir: string;
   let server: http.Server;
+  let liveWss: { close: (cb?: () => void) => void } | null = null;
   let baseUrl: string;
+  let wsBaseUrl: string;
 
   beforeAll(async () => {
     tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-api-test-'));
-    const { app } = createWorkstationApp({ projectRoot: process.cwd(), dataDir: tmpDataDir });
+    const { app, attachLiveTranslation } = createWorkstationApp({
+      projectRoot: process.cwd(),
+      dataDir: tmpDataDir,
+    });
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
+    liveWss = attachLiveTranslation(server);
     const addr = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
+    wsBaseUrl = `ws://127.0.0.1:${addr.port}`;
   });
 
   afterAll(async () => {
+    liveWss?.close();
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
@@ -1746,5 +1772,522 @@ describe('Backend API, SQLite Persistence, Video Studio, and Release Packaging',
       body: JSON.stringify({ watermark: { enabled: false } }),
     });
   }, 45000);
+
+  it('computes timeline zoom-in/zoom-out steps, fit scale, playhead centering, visible window, and non-overlapping ruler ticks', () => {
+    expect(computeTimelineZoomPercent(DEFAULT_TIMELINE_FRAME_PX)).toBe(100);
+
+    // Stepping zoom in & out clamps cleanly at boundaries
+    let zoomPx = DEFAULT_TIMELINE_FRAME_PX;
+    zoomPx = stepTimelineZoom(zoomPx, 'in');
+    expect(zoomPx).toBeGreaterThan(DEFAULT_TIMELINE_FRAME_PX);
+    for (let i = 0; i < 12; i++) zoomPx = stepTimelineZoom(zoomPx, 'in');
+    expect(zoomPx).toBe(MAX_TIMELINE_FRAME_PX);
+
+    for (let i = 0; i < 15; i++) zoomPx = stepTimelineZoom(zoomPx, 'out');
+    expect(zoomPx).toBe(MIN_TIMELINE_FRAME_PX);
+
+    // Fitting a 10-second 24fps choreography (240 frames) inside a 960px viewport shrinks cleanly within bounds
+    const fitPx = computeFitTimelineFramePx(960, 240);
+    expect(fitPx).toBeGreaterThanOrEqual(MIN_TIMELINE_FRAME_PX);
+    expect(fitPx).toBeLessThanOrEqual(12);
+
+    // Centering frame 120 (5.00s @ 24fps) at 38px/frame in a 760px viewport centers the visible window around F120
+    const scrollLeft = computeScrollLeftForFrame({
+      frame: 120,
+      framePx: 38,
+      viewportWidthPx: 760,
+      totalFrames: 240,
+    });
+    const win = computeVisibleFrameWindow({
+      scrollLeftPx: scrollLeft,
+      viewportWidthPx: 760,
+      framePx: 38,
+      totalFrames: 240,
+      fps: 24,
+    });
+    expect(win.startFrame).toBeLessThanOrEqual(115);
+    expect(win.endFrame).toBeGreaterThanOrEqual(125);
+    expect(win.visibleFrames).toBeGreaterThanOrEqual(18);
+    expect(formatTimelineTimecode(120, 24)).toBe('5.00s');
+
+    // Ruler ticks widen automatically when zoomed out so labels do not overlap (< 44px apart)
+    const zoomedOutTicks = buildTimelineRulerTicks({ maxFrame: 239, fps: 24, framePx: 8 });
+    const zoomedInTicks = buildTimelineRulerTicks({ maxFrame: 239, fps: 24, framePx: 46 });
+    expect(zoomedOutTicks.length).toBeLessThan(zoomedInTicks.length);
+    expect(zoomedOutTicks.some((t) => t.isMajorSecond && t.label === '0s')).toBe(true);
+    expect(zoomedInTicks.every((t, i, arr) => i === 0 || (t.frame - arr[i - 1].frame) * 46 >= 44)).toBe(true);
+  });
+
+  it('evaluates and persists Linear, Ease-In-Out, Bounce, and Anticipation easing curves in keyframe timelines', async () => {
+    const featuredIds = EASING_CURVE_OPTIONS.filter((o) => o.featured).map((o) => o.id);
+    expect(featuredIds).toEqual(['linear', 'ease_in_out', 'bounce', 'anticipation']);
+
+    // Linear & Ease-In-Out curve anchors
+    expect(evaluateEasing(0.5, 'linear')).toBe(0.5);
+    expect(evaluateEasing(0.25, 'ease_in_out')).toBeLessThan(0.25);
+    expect(evaluateEasing(0.5, 'ease_in_out')).toBeCloseTo(0.5, 4);
+    expect(evaluateEasing(0.75, 'ease_in_out')).toBeGreaterThan(0.75);
+
+    // Bounce hits target early (~0.37 -> ~0.99), dips at rebound trough (~0.54 -> 0.75), and settles at 1.0
+    const bouncePts = sampleEasingCurvePoints('bounce', 40);
+    expect(bouncePts[0].value).toBe(0);
+    expect(bouncePts[bouncePts.length - 1].value).toBe(1);
+    expect(evaluateEasing(0.36, 'bounce')).toBeGreaterThan(0.95);
+    expect(evaluateEasing(0.545, 'bounce')).toBeCloseTo(0.75, 2);
+
+    // Anticipation pulls backward (< 0) during wind-up (~0.28) before sweeping forward to 1.0
+    expect(evaluateEasing(0, 'anticipation')).toBe(0);
+    expect(evaluateEasing(0.28, 'anticipation')).toBeLessThan(-0.07);
+    expect(evaluateEasing(1, 'anticipation')).toBe(1);
+
+    // Pose interpolation respects anticipation wind-up recoil on keyframe span
+    const pStart = getDefaultSkeletonPose('stickman');
+    const pTarget = applyJointDrag(pStart, 'handR', { x: pStart.handR.x + 50, y: pStart.handR.y }, true);
+    const anticKeys = [
+      { frame: 0, pose: pStart, easing: 'anticipation' as const, note: 'Windup' },
+      { frame: 20, pose: pTarget, easing: 'bounce' as const, note: 'Impact' },
+    ];
+    const windupSample = sampleKeyframedPose({ keyframes: anticKeys, frameFloat: 5, exposureHold: 1 });
+    expect(windupSample.pose.handR.x).toBeLessThan(pStart.handR.x);
+
+    // Persist bounce & anticipation easing keyframes onto a project scene via API & reload
+    const planRes = await fetch(`${baseUrl}/api/studio/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Easing Curve Persistence Test',
+        language: 'english',
+        aspectRatio: '16:9',
+        targetDurationSec: 6,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const { project } = await planRes.json();
+
+    const saveRes = await fetch(
+      `${baseUrl}/api/studio/projects/${project.id}/scenes/${project.scenes[0].id}/animation`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keyframes: anticKeys,
+          fps: 24,
+          exposureHold: 1,
+          onionSkin: { enabled: true, prevFrames: 1, nextFrames: 1 },
+          propAttachment: 'none',
+        }),
+      }
+    );
+    expect(saveRes.status).toBe(200);
+    const reloadedBoot = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+    const reloadedProj = reloadedBoot.projects.find((p: { id: string }) => p.id === project.id);
+    expect(reloadedProj.scenes[0].keyframes[0].easing).toBe('anticipation');
+    expect(reloadedProj.scenes[0].keyframes[1].easing).toBe('bounce');
+  });
+
+  it('computes multi-frame onion skin ghost poses and persists onion skin settings per scene', async () => {
+    const seq = generateProPresetKeyframes('stickman_combo');
+    // Pick currentFrame near middle so both prev & next keyframes exist
+    const midFrame = seq[2].frame;
+
+    expect(
+      extractOnionSkinGhosts({
+        keyframes: seq,
+        currentFrame: midFrame,
+        enabled: false,
+        prevFrames: 2,
+        nextFrames: 2,
+      })
+    ).toEqual([]);
+
+    const keyGhosts = extractOnionSkinGhosts({
+      keyframes: seq,
+      currentFrame: midFrame,
+      enabled: true,
+      prevFrames: 2,
+      nextFrames: 2,
+      mode: 'keyframes',
+    });
+    const prevGhosts = keyGhosts.filter((g) => g.direction === 'prev');
+    const nextGhosts = keyGhosts.filter((g) => g.direction === 'next');
+    expect(prevGhosts.length).toBe(2);
+    expect(nextGhosts.length).toBe(2);
+    // Ordered furthest-first (step 2 lower opacity, step 1 higher opacity) with distinct tints
+    expect(prevGhosts[0].step).toBe(2);
+    expect(prevGhosts[1].step).toBe(1);
+    expect(prevGhosts[1].opacity).toBeGreaterThan(prevGhosts[0].opacity);
+    expect(prevGhosts.every((g) => g.tintColor === '#F43F5E')).toBe(true);
+    expect(nextGhosts.every((g) => g.tintColor === '#06B6D4')).toBe(true);
+
+    // Step-frames mode samples interpolated frames around currentFrame
+    const frameGhosts = extractOnionSkinGhosts({
+      keyframes: seq,
+      currentFrame: midFrame,
+      enabled: true,
+      prevFrames: 3,
+      nextFrames: 1,
+      mode: 'frames',
+    });
+    expect(frameGhosts.map((g) => g.frame)).toEqual([
+      midFrame - 3,
+      midFrame - 2,
+      midFrame - 1,
+      midFrame + 1,
+    ]);
+
+    // Persist multi-frame onionSkin settings via scene animation PUT endpoint
+    const planRes = await fetch(`${baseUrl}/api/studio/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Onion Skin Persistence Test',
+        language: 'english',
+        aspectRatio: '16:9',
+        targetDurationSec: 5,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const { project } = await planRes.json();
+
+    const saveRes = await fetch(
+      `${baseUrl}/api/studio/projects/${project.id}/scenes/${project.scenes[0].id}/animation`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keyframes: seq,
+          fps: 24,
+          exposureHold: 1,
+          onionSkin: { enabled: false, prevFrames: 3, nextFrames: 2 },
+          propAttachment: 'none',
+        }),
+      }
+    );
+    expect(saveRes.status).toBe(200);
+
+    const boot = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+    const reloaded = boot.projects.find((p: { id: string }) => p.id === project.id);
+    expect(reloaded.scenes[0].onionSkin).toEqual({
+      enabled: false,
+      prevFrames: 3,
+      nextFrames: 2,
+    });
+  });
+
+  it('exposes Live Speech Translation config and handles WebSocket validation & missing key gracefully', async () => {
+    const cfgRes = await fetch(`${baseUrl}/api/live-translate/config`);
+    expect(cfgRes.status).toBe(200);
+    const cfg = await cfgRes.json();
+    expect(cfg.model).toBe('gemini-4-live-translate');
+    expect(cfg.inputSampleRateHz).toBe(16000);
+    expect(cfg.outputSampleRateHz).toBe(24000);
+    expect(cfg.languages.some((l: { code: string }) => l.code === 'ne')).toBe(true);
+    expect(cfg.languages.some((l: { code: string }) => l.code === 'en')).toBe(true);
+    expect(cfg.voices.some((v: { id: string }) => v.id === 'Zephyr')).toBe(true);
+
+    // Parameter validation blocks custom voice keys and invalid language codes
+    expect(parseLiveTranslationParams('/api/live-translate/ws?targetLanguageCode=es&voiceName=Kore').valid).toBe(true);
+    expect(parseLiveTranslationParams('/api/live-translate/ws?targetLanguageCode=bad code!!').valid).toBe(false);
+    expect(parseLiveTranslationParams('/api/live-translate/ws?targetLanguageCode=es&voiceName=voice_custom_123').valid).toBe(false);
+
+    // WebSocket bridge rejects invalid language codes cleanly with JSON error
+    const invalidMsg = await new Promise<{ error?: string }>((resolve, reject) => {
+      const ws = new WebSocket(`${wsBaseUrl}/api/live-translate/ws?targetLanguageCode=bad_!!`);
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error('Timed out waiting for invalid-param error'));
+      }, 4000);
+      ws.on('message', (data) => {
+        clearTimeout(timer);
+        ws.close();
+        resolve(JSON.parse(data.toString()));
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    expect(invalidMsg.error).toMatch(/Invalid targetLanguageCode/i);
+
+    // When GEMINI_API_KEY is absent in test env, bridge sends an explicit error without crashing
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const noKeyMsg = await new Promise<{ error?: string }>((resolve, reject) => {
+        const ws = new WebSocket(`${wsBaseUrl}/api/live-translate/ws?targetLanguageCode=ne`);
+        const timer = setTimeout(() => {
+          ws.terminate();
+          reject(new Error('Timed out waiting for missing-key error'));
+        }, 4000);
+        ws.on('message', (data) => {
+          clearTimeout(timer);
+          ws.close();
+          resolve(JSON.parse(data.toString()));
+        });
+        ws.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      expect(noKeyMsg.error).toMatch(/GEMINI_API_KEY/i);
+    } finally {
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
+
+  it('audits system hardware, executes safe micro-benchmarks, switches resource profiles, benchmarks compatible models, and prevents unapproved silent downloads', async () => {
+    // 1. Module 1: Complete Hardware Detection & System Audit
+    const auditRes = await fetch(`${baseUrl}/api/hardware/audit?refresh=1`);
+    expect(auditRes.status).toBe(200);
+    const auditJson = await auditRes.json();
+    expect(['entry_level', 'intermediate', 'advanced', 'professional']).toContain(auditJson.audit.machineTier);
+    expect(auditJson.audit.cpu.logicalThreads).toBeGreaterThanOrEqual(1);
+    expect(auditJson.audit.ram.totalMb).toBeGreaterThan(256);
+    expect(auditJson.audit.aiEnvironment.length).toBeGreaterThanOrEqual(10);
+    expect(auditJson.audit.storage.protectedPaths).toContain('D:\\video agent');
+
+    // 2. Safe Non-Destabilizing Micro-Benchmark + Markdown export
+    const benchRes = await fetch(`${baseUrl}/api/hardware/benchmark`, { method: 'POST' });
+    expect(benchRes.status).toBe(200);
+    const benchJson = await benchRes.json();
+    expect(benchJson.benchmark.safeMode).toBe(true);
+    expect(benchJson.benchmark.systemStableAfterTest).toBe(true);
+    expect(benchJson.benchmark.cpuSingleThreadOpsPerSec).toBeGreaterThan(100);
+
+    const auditMdRes = await fetch(`${baseUrl}/api/hardware/export-md`);
+    expect(auditMdRes.status).toBe(200);
+    expect(await auditMdRes.text()).toContain('# Hardware Audit Report');
+
+    // 3. Modules 2 & 3: Switch Resource Profile, Discover & Evaluate Models across domains
+    const profRes = await fetch(`${baseUrl}/api/settings/resource-profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId: 'low_resource' }),
+    });
+    expect(profRes.status).toBe(200);
+    expect((await profRes.json()).settings.resourceProfile).toBe('low_resource');
+
+    const discRes = await fetch(`${baseUrl}/api/models/discover?live=0&domain=all`);
+    expect(discRes.status).toBe(200);
+    const discJson = await discRes.json();
+    expect(discJson.analyses.length).toBeGreaterThanOrEqual(8);
+
+    // Verify large 14B video diffusion is NEVER rated full_gpu on low-resource/4GB/container host and suggests alternatives
+    const wan14b = discJson.analyses.find((a: { model: { id: string } }) => a.model.id === 'disc-wan21-14b-i2v');
+    expect(wan14b).toBeTruthy();
+    expect(wan14b.placement).not.toBe('full_gpu');
+    expect(wan14b.alternatives.length).toBeGreaterThan(0);
+
+    // 4. Reject unapproved model download/staging silently
+    const unapprovedRes = await fetch(`${baseUrl}/api/models/disc-qwen25-3b-instruct/manage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'install', approvedByUser: false }),
+    });
+    expect(unapprovedRes.status).toBe(400);
+
+    // 5. Run Pre-Flight check & Safe Model Benchmark
+    const preflightRes = await fetch(`${baseUrl}/api/models/preflight`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskTitle: 'Nepali TTS + Script', estimatedVramMb: 0, estimatedRamMb: 400 }),
+    });
+    expect(preflightRes.status).toBe(200);
+    expect((await preflightRes.json()).check.canCompleteSafely).toBe(true);
+
+    const modBenchRes = await fetch(`${baseUrl}/api/models/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: 'disc-piper-tts-nepali-en' }),
+    });
+    expect(modBenchRes.status).toBe(200);
+    expect((await modBenchRes.json()).benchmark.status).toBe('passed');
+
+    const matrixMd = await fetch(`${baseUrl}/api/models/compatibility-report`);
+    expect(matrixMd.status).toBe(200);
+    expect(await matrixMd.text()).toContain('# Model Compatibility Report');
+  });
+
+  it('analyzes YouTube, TikTok & uploaded references, blocks SSRF hosts, compares references, and runs full E2E Reference -> Original Cartoon MP4 production', async () => {
+    // Use offline mode so oEmbed falls back cleanly without slow external network dependence during automated suite
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offlineMode: true }),
+    });
+
+    // 1. SSRF / domain guardrail check on URL analyzer
+    const badHostRes = await fetch(`${baseUrl}/api/references/analyze-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'youtube', url: 'http://127.0.0.1:8080/secret' }),
+    });
+    expect(badHostRes.status).toBe(400);
+
+    // 2. YouTube Reference URL analysis
+    const ytRes = await fetch(`${baseUrl}/api/references/analyze-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'youtube',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        captionsOrTranscript: 'Cheerful 2D village story pacing with clear wide establishing shot and comedic bounce.',
+        userNotes: 'Study lighting contrast and gentle sound effects.',
+      }),
+    });
+    expect(ytRes.status).toBe(201);
+    const ytRef = (await ytRes.json()).reference;
+    expect(ytRef.platform).toBe('youtube');
+    expect(ytRef.analysis.visualStyle.length).toBeGreaterThan(10);
+
+    // 3. TikTok Reference URL analysis
+    const ttRes = await fetch(`${baseUrl}/api/references/analyze-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'tiktok',
+        url: 'https://www.tiktok.com/@cartoonstudio/video/7123456789',
+        captionsOrTranscript: '#2danimation #storytime Wait for the playful surprise at the bridge!',
+      }),
+    });
+    expect(ttRes.status).toBe(201);
+    const ttRef = (await ttRes.json()).reference;
+    expect(ttRef.hashtags).toContain('#2danimation');
+
+    // 4. Side-by-side comparison across saved references
+    const cmpRes = await fetch(`${baseUrl}/api/references/compare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ referenceIds: [ytRef.id, ttRef.id] }),
+    });
+    expect(cmpRes.status).toBe(200);
+    const cmpJson = await cmpRes.json();
+    expect(cmpJson.comparison.pacingComparison.length).toBe(2);
+
+    // 5. Authorized Local Upload (tiny valid PNG base64 frame)
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const upRes = await fetch(`${baseUrl}/api/references/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'storyboard-reference.png',
+        base64Data: `data:image/png;base64,${tinyPngBase64}`,
+        title: 'Custom Uploaded Visual Frame',
+      }),
+    });
+    expect(upRes.status).toBe(201);
+    const upJson = await upRes.json();
+    expect(upJson.reference.accessMode).toBe('authorized_local_upload');
+
+    // 6. FULL E2E: Reference -> Original Brief -> Autonomous Cartoon Production -> Verified MP4 Export
+    const briefRes = await fetch(`${baseUrl}/api/references/${ytRef.id}/adaptation-brief`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Create a new cartoon video using this reference as inspiration.',
+        language: 'bilingual',
+        aspectRatio: '16:9',
+      }),
+    });
+    expect(briefRes.status).toBe(200);
+    const briefJson = await briefRes.json();
+    expect(briefJson.brief.copyrightSafetyNote).toMatch(/original/i);
+
+    const e2eRes = await fetch(`${baseUrl}/api/references/${ytRef.id}/create-project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Create a new cartoon video about Muna and Rato sharing lantern light across the bridge.',
+        language: 'bilingual',
+        aspectRatio: '16:9',
+        targetDurationSec: 12,
+        launchAutobuilder: true,
+      }),
+    });
+    expect(e2eRes.status).toBe(201);
+    const e2eJson = await e2eRes.json();
+    expect(e2eJson.run.status).toBe('completed');
+    expect(e2eJson.run.referenceId).toBe(ytRef.id);
+    expect(e2eJson.run.deliverables.video16x9Url).toContain('.mp4');
+    expect(e2eJson.run.qcReport.passed).toBe(true);
+
+    // Restore online setting
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offlineMode: false }),
+    });
+  }, 45000);
+
+  it('supports GitHub Skills discovery, deep inspection, security checks, approved isolated installation, testing, rollback, and AI Brain integration status', async () => {
+    // 1. 20 Categories + Search + Deep Repository Inspection
+    const catRes = await fetch(`${baseUrl}/api/github-skills/categories`);
+    expect(catRes.status).toBe(200);
+    expect((await catRes.json()).categories.length).toBeGreaterThanOrEqual(20);
+
+    const inspectRes = await fetch(`${baseUrl}/api/github-skills/inspect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoFullName: 'rhasspy/piper' }),
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspectJson = await inspectRes.json();
+    expect(inspectJson.inspection.license).toBe('MIT');
+    expect(inspectJson.inspection.securityVerdict).toBe('safe');
+
+    // 2. Reject unapproved skill installation
+    const blockedInstall = await fetch(`${baseUrl}/api/github-skills/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoFullName: 'modelcontextprotocol/servers', approvedByUser: false }),
+    });
+    expect(blockedInstall.status).toBe(400);
+
+    // 3. Approved isolated installation -> Self-Test -> Disable -> Rollback -> Audit Log check
+    const installRes = await fetch(`${baseUrl}/api/github-skills/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repoFullName: 'modelcontextprotocol/servers', approvedByUser: true }),
+    });
+    expect(installRes.status).toBe(201);
+    const installedSkill = (await installRes.json()).skill;
+    expect(installedSkill.installStatus).toBe('installed');
+    expect(installedSkill.classification).toBe('mcp_server');
+
+    const testRes = await fetch(`${baseUrl}/api/github-skills/${installedSkill.skillId}/test`, {
+      method: 'POST',
+    });
+    expect(testRes.status).toBe(200);
+    expect((await testRes.json()).skill.testStatus).toBe('passed');
+
+    const toggleRes = await fetch(`${baseUrl}/api/github-skills/${installedSkill.skillId}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(toggleRes.status).toBe(200);
+    expect((await toggleRes.json()).skill.enabled).toBe(false);
+
+    const rollbackRes = await fetch(`${baseUrl}/api/github-skills/${installedSkill.skillId}/rollback`, {
+      method: 'POST',
+    });
+    expect(rollbackRes.status).toBe(200);
+    expect((await rollbackRes.json()).skill.installStatus).toBe('rolled_back');
+
+    const logsRes = await fetch(`${baseUrl}/api/install-logs`);
+    expect(logsRes.status).toBe(200);
+    expect((await logsRes.json()).logs.length).toBeGreaterThanOrEqual(4);
+
+    // 4. Module 8: AI Brain Ecosystem Integration Status
+    const brainStatusRes = await fetch(`${baseUrl}/api/brain/status`);
+    expect(brainStatusRes.status).toBe(200);
+    const brainStatus = await brainStatusRes.json();
+    expect(brainStatus.enabledSkillsCount).toBeGreaterThanOrEqual(1);
+    expect(brainStatus.recommendedModels.length).toBeGreaterThanOrEqual(1);
+    expect(brainStatus.protectedPaths).toContain('D:\\video agent');
+  });
 });
+
+
 

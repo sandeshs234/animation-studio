@@ -37,7 +37,17 @@ export type NavSectionId =
   | 'security'
   | 'updates'
   | 'notifications'
-  | 'help';
+  | 'help'
+  | 'hardware-audit'
+  | 'model-compatibility'
+  | 'model-benchmarking'
+  | 'youtube-studio'
+  | 'tiktok-studio'
+  | 'reference-library'
+  | 'integrated-tools'
+  | 'brain-status';
+
+export type ResourceProfileId = 'low_resource' | 'balanced' | 'max_quality' | 'offline';
 
 export interface DriveInfo {
   mount: string;
@@ -128,6 +138,7 @@ export interface WorkstationSettings {
   protectedPaths: string[];
   workstationVersion: string;
   watermark?: BrandWatermarkConfig;
+  resourceProfile?: ResourceProfileId;
 }
 
 export type AppCategory =
@@ -510,6 +521,8 @@ export type AnimationEasing =
   | 'ease_in'
   | 'ease_out'
   | 'ease_in_out'
+  | 'bounce'
+  | 'anticipation'
   | 'snappy_overshoot'
   | 'hold';
 
@@ -758,6 +771,8 @@ export interface StudioProject {
   };
   watermark?: BrandWatermarkConfig;
   continuityVerified: boolean;
+  referenceId?: string | null;
+  referenceBrief?: OriginalAdaptationBrief | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1324,10 +1339,421 @@ export interface AutonomousProductionRun {
     level: 'info' | 'warn' | 'repair' | 'error';
     message: string;
   }>;
+  referenceId?: string | null;
+  referenceBrief?: OriginalAdaptationBrief | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
 }
+
+// ============================================================
+// MODULE 1: AUTOMATIC HARDWARE DETECTION & SYSTEM AUDIT
+// ============================================================
+
+export type MachineTier = 'entry_level' | 'intermediate' | 'advanced' | 'professional';
+
+export interface DetectedStorageDriveAudit {
+  mount: string;
+  label: string;
+  mediaType: 'SSD' | 'HDD' | 'Virtual/Container' | 'Unknown';
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  freeGb: number;
+  totalGb: number;
+  recommendedRole: string;
+  protected: boolean;
+}
+
+export interface DetectedAiRuntimeInfo {
+  id: string;
+  name: string;
+  category: 'llm_runtime' | 'image_diffusion' | 'ml_framework' | 'audio_speech' | 'media_3d' | 'dev_tool';
+  detected: boolean;
+  version: string | null;
+  executableOrPath: string | null;
+  serviceOnline: boolean;
+  notes: string;
+}
+
+export interface HardwareBenchmarkResult {
+  id: string;
+  ranAt: string;
+  safeMode: true;
+  durationMs: number;
+  cpuSingleThreadOpsPerSec: number;
+  cpuMultiThreadScore: number;
+  ramBandwidthEstimateMbSec: number;
+  diskTempWriteMbSec: number;
+  smallInferenceLatencyMs: number | null;
+  inferenceEngineTested: string;
+  ffmpegFrameEncodeMs: number | null;
+  systemStableAfterTest: boolean;
+  notes: string;
+}
+
+export interface HardwareAuditReport {
+  id: string;
+  auditedAt: string;
+  machineTier: MachineTier;
+  machineTierLabel: string;
+  tierReasoning: string;
+  cpu: {
+    manufacturer: string;
+    model: string;
+    physicalCores: number;
+    logicalThreads: number;
+    clockMhz: number;
+    instructionSets: string[];
+    capabilities: string[];
+    utilizationPct: number | null;
+  };
+  gpu: {
+    detected: boolean;
+    manufacturer: string;
+    model: string;
+    dedicatedVramMb: number | null;
+    sharedGpuMemoryMb: number | null;
+    availableVramMb: number | null;
+    cudaSupported: boolean;
+    cudaVersion: string | null;
+    computeCapability: string | null;
+    directMlSupported: boolean;
+    tensorAcceleration: boolean;
+    driverVersion: string | null;
+    compatibilityNote: string;
+  };
+  ram: {
+    totalMb: number;
+    availableMb: number;
+    usedMb: number;
+    speedMhz: number | null;
+    pressureLevel: 'low' | 'moderate' | 'high';
+  };
+  storage: {
+    drives: DetectedStorageDriveAudit[];
+    recommendedInstallRoot: string;
+    recommendedModelsDir: string;
+    protectedPaths: string[];
+  };
+  os: {
+    platform: string;
+    distroOrEdition: string;
+    release: string;
+    build: string;
+    architecture: string;
+    pythonVersions: string[];
+    pythonEnvironments: string[];
+    devTools: string[];
+  };
+  aiEnvironment: DetectedAiRuntimeInfo[];
+  bottlenecks: string[];
+  limitations: string[];
+  recommendedConfiguration: {
+    profile: ResourceProfileId;
+    maxConcurrentGpuJobs: number;
+    maxRecommendedParamB: string;
+    recommendedQuantization: string;
+    recommendedVideoResolution: '1080p' | '720p' | '480p';
+    cpuThreadsForInference: number;
+    notes: string[];
+  };
+  supportedWorkloads: string[];
+  unsupportedWorkloads: string[];
+  latestBenchmark: HardwareBenchmarkResult | null;
+}
+
+// ============================================================
+// MODULES 2 & 3: INTELLIGENT MODEL DISCOVERY & COMPATIBILITY
+// ============================================================
+
+export type ModelTaskDomain =
+  | 'ai_brain'
+  | 'story_script'
+  | 'image_generation'
+  | 'video_generation'
+  | 'voice_audio'
+  | 'animation_lipsync';
+
+export type ExecutionPlacement =
+  | 'full_gpu'
+  | 'hybrid_gpu_cpu'
+  | 'cpu_only'
+  | 'free_cloud'
+  | 'not_supported';
+
+export type ModelRankTag =
+  | 'best_performance'
+  | 'best_low_resource'
+  | 'best_quality'
+  | 'best_nepali'
+  | 'best_offline'
+  | 'best_free_cloud';
+
+export interface AdaptiveInferenceConfig {
+  profileId: ResourceProfileId;
+  batchSize: number;
+  resolution: string;
+  frameCount: number;
+  precision: 'fp16' | 'bf16' | 'int8' | 'q4_k_m' | 'fp32';
+  quantization: string;
+  gpuMemoryLimitMb: number;
+  cpuThreads: number;
+  gpuOffloadLayers: number;
+  cacheMode: 'memory_pinned' | 'streaming_unload' | 'disk_swap';
+  unloadAfterTask: boolean;
+}
+
+export interface DiscoveredModelEntry {
+  id: string;
+  name: string;
+  version: string;
+  repositorySource: 'Hugging Face' | 'GitHub' | 'Ollama Library' | 'Civitai' | 'Official Repo';
+  officialUrl: string;
+  taskDomain: ModelTaskDomain;
+  subTask: string;
+  architecture: string;
+  parameterCount: string;
+  quantizationOptions: string[];
+  recommendedQuantization: string;
+  requiredVramMb: number;
+  requiredRamMb: number;
+  diskStorageMb: number;
+  cpuCompatible: boolean;
+  gpuCompatible: boolean;
+  cudaRequired: boolean;
+  pythonRequirement: string;
+  dependencies: string[];
+  license: string;
+  commercialAllowed: boolean;
+  maintenanceStatus: 'active' | 'stable' | 'community';
+  knownLimitations: string;
+  performanceEvidence: string;
+  nepaliSupportScore: number; // 0-100
+  offlineCapable: boolean;
+  freeCloudAvailable: boolean;
+  freeCloudProvider?: string;
+  tags: string[];
+  installed: boolean;
+  enabled: boolean;
+  localModelId?: string;
+}
+
+export interface ModelCompatibilityAnalysis {
+  model: DiscoveredModelEntry;
+  placement: ExecutionPlacement;
+  placementLabel: string;
+  compatibilityScore: number; // 0-100
+  canRunLocally: boolean;
+  requiresApprovalForLargeDownload: boolean;
+  estimatedVramMb: number;
+  estimatedRamMb: number;
+  expectedSpeedRange: string;
+  limitationReason: string | null;
+  alternatives: Array<{
+    type: 'smaller_model' | 'quantized' | 'cpu_offload' | 'reduced_resolution' | 'short_clip' | 'free_cloud';
+    suggestion: string;
+  }>;
+  rankBadges: ModelRankTag[];
+  adaptiveConfig: AdaptiveInferenceConfig;
+}
+
+export interface ModelBenchmarkResult {
+  id: string;
+  modelId: string;
+  modelName: string;
+  taskDomain: ModelTaskDomain;
+  testedAt: string;
+  executionMode: ExecutionPlacement;
+  measuredLiveRuntime: boolean;
+  latencyMs: number;
+  estimatedTokensOrFramesPerSec: number;
+  peakRamMb: number;
+  peakVramMb: number | null;
+  status: 'passed' | 'degraded' | 'unsupported';
+  notes: string;
+}
+
+export interface PreFlightResourceCheck {
+  checkedAt: string;
+  taskTitle: string;
+  profileId: ResourceProfileId;
+  canCompleteSafely: boolean;
+  riskLevel: 'safe' | 'caution' | 'exceeds_capacity';
+  estimatedVramMb: number;
+  availableVramMb: number;
+  estimatedRamMb: number;
+  availableRamMb: number;
+  estimatedDiskMb: number;
+  freeDiskMb: number;
+  adaptiveConfig: AdaptiveInferenceConfig;
+  recommendations: string[];
+}
+
+// ============================================================
+// MODULES 4, 5, 6: VIDEO REFERENCE STUDIOS & LIBRARY
+// ============================================================
+
+export type ReferencePlatform = 'youtube' | 'tiktok' | 'local_upload';
+
+export interface ReferenceSceneTimestamp {
+  id: string;
+  startSec: number;
+  endSec: number;
+  label: string;
+  visualNotes: string;
+  cameraNotes: string;
+}
+
+export interface VideoReferenceAnalysis {
+  visualStyle: string;
+  characterDesign: string;
+  characterMovement: string;
+  sceneComposition: string;
+  cameraAngles: string;
+  cameraTransitions: string;
+  lighting: string;
+  backgrounds: string;
+  dialoguePacing: string;
+  animationTechniques: string;
+  soundDesign: string;
+  sceneChangesDetected: number;
+  facialExpressionNotes: string;
+  trendOrFormatNotes?: string;
+  suggestedCreativeHooks: string[];
+}
+
+export interface OriginalAdaptationBrief {
+  generatedAt: string;
+  projectTitle: string;
+  targetLanguage: 'nepali' | 'english' | 'bilingual';
+  aspectRatio: '9:16' | '16:9' | 'both';
+  originalCharacters: Array<{ name: string; role: string; visualTraits: string; personality: string }>;
+  storyPremise: string;
+  scriptBeats: Array<{ sceneNumber: number; setting: string; action: string; dialogue: string; camera: string }>;
+  cameraDirections: string[];
+  animationInstructions: string[];
+  soundDesignPlan: string;
+  copyrightSafetyNote: string;
+}
+
+export interface VideoReferenceRecord {
+  id: string;
+  platform: ReferencePlatform;
+  title: string;
+  creator: string;
+  sourceUrl: string;
+  thumbnailUrl: string | null;
+  durationSec: number | null;
+  accessMode: 'official_oembed_captions' | 'metadata_only_fallback' | 'authorized_local_upload';
+  accessNotice: string;
+  captionsOrTranscript: string;
+  hashtags: string[];
+  selectedTimestamps: ReferenceSceneTimestamp[];
+  analysis: VideoReferenceAnalysis;
+  adaptationBrief: OriginalAdaptationBrief | null;
+  userNotes: string;
+  tags: string[];
+  collection: string;
+  favorite: boolean;
+  localUploadPath: string | null;
+  frameSamplesCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReferenceComparisonResult {
+  references: VideoReferenceRecord[];
+  sharedStrengths: string[];
+  pacingComparison: Array<{ id: string; title: string; platform: ReferencePlatform; pacing: string; camera: string }>;
+  recommendedSynthesis: string;
+}
+
+// ============================================================
+// MODULE 7: GITHUB SKILLS & INTEGRATED TOOLS REGISTRY
+// ============================================================
+
+export type SkillClassification =
+  | 'reusable_skill'
+  | 'python_package'
+  | 'api_integration'
+  | 'standalone_app'
+  | 'mcp_server'
+  | 'agent_tool'
+  | 'workflow_template'
+  | 'model_repo'
+  | 'reference_impl';
+
+export type SecurityVerdict = 'safe' | 'caution' | 'flagged';
+
+export interface GitHubRepoInspection {
+  repoFullName: string;
+  repoUrl: string;
+  description: string;
+  stars: number;
+  forks: number;
+  defaultBranch: string;
+  updatedAt: string;
+  license: string;
+  commercialFriendly: boolean;
+  activeMaintenance: boolean;
+  category: string;
+  classification: SkillClassification;
+  readmeExcerpt: string;
+  keyFiles: string[];
+  dependencies: string[];
+  systemDependencies: string[];
+  windows11Compatible: boolean;
+  hardwareFit: HardwareCompatibility;
+  estimatedRamMb: number;
+  estimatedVramMb: number;
+  securityVerdict: SecurityVerdict;
+  securityFindings: string[];
+  installSteps: string[];
+  availableFunctions: string[];
+  liveFetched: boolean;
+}
+
+export interface IntegratedSkillEntry {
+  skillId: string;
+  name: string;
+  description: string;
+  repoFullName: string;
+  repoUrl: string;
+  license: string;
+  version: string;
+  category: string;
+  classification: SkillClassification;
+  dependencies: string[];
+  systemDependencies: string[];
+  installStatus: 'discovered' | 'staged' | 'installed' | 'disabled' | 'rolled_back' | 'failed';
+  compatibilityStatus: HardwareCompatibility;
+  availableFunctions: string[];
+  enabled: boolean;
+  securityVerdict: SecurityVerdict;
+  securityFindings: string[];
+  testStatus: 'untested' | 'passed' | 'failed';
+  testSummary: string;
+  isolatedPath: string | null;
+  backupRef: string | null;
+  installedAt: string | null;
+  updatedAt: string;
+}
+
+export interface InstallAuditEvent {
+  id: string;
+  targetType: 'skill' | 'model' | 'runtime' | 'app';
+  targetId: string;
+  targetName: string;
+  action: 'inspect' | 'stage' | 'install' | 'test' | 'enable' | 'disable' | 'rollback' | 'remove';
+  approvedByUser: boolean;
+  status: 'success' | 'blocked' | 'failed';
+  backupRef: string | null;
+  rollbackAvailable: boolean;
+  details: string;
+  timestamp: string;
+}
+
 
 
 

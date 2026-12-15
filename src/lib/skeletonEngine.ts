@@ -821,17 +821,60 @@ export function applyJointDrag(
   return finalize(solvePinnedLimbs(next, pose));
 }
 
+export interface EasingCurveOption {
+  id: AnimationEasing;
+  label: string;
+  description: string;
+  featured: boolean;
+}
+
+export const EASING_CURVE_OPTIONS: EasingCurveOption[] = [
+  { id: 'linear', label: 'Linear', description: 'Constant mechanical spacing', featured: true },
+  { id: 'ease_in_out', label: 'Ease-In-Out', description: 'Smooth acceleration & settle', featured: true },
+  { id: 'bounce', label: 'Bounce', description: 'Elastic floor impact rebound', featured: true },
+  { id: 'anticipation', label: 'Anticipation', description: 'Wind-up recoil before motion', featured: true },
+  { id: 'ease_in', label: 'Ease In', description: 'Slow start, fast exit', featured: false },
+  { id: 'ease_out', label: 'Ease Out', description: 'Fast start, soft landing', featured: false },
+  { id: 'snappy_overshoot', label: 'Overshoot', description: 'Snap slightly past target', featured: false },
+  { id: 'hold', label: 'Hold', description: 'Step hold until next key', featured: false },
+];
+
 export function evaluateEasing(t: number, easing: AnimationEasing): number {
   const x = Math.max(0, Math.min(1, t));
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
   switch (easing) {
     case 'hold':
-      return x < 1 ? 0 : 1;
+      return 0;
     case 'ease_in':
       return x * x * x;
     case 'ease_out':
       return 1 - Math.pow(1 - x, 3);
     case 'ease_in_out':
       return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    case 'bounce': {
+      const n1 = 7.5625;
+      const d1 = 2.75;
+      let v = x;
+      if (v < 1 / d1) {
+        return n1 * v * v;
+      }
+      if (v < 2 / d1) {
+        v -= 1.5 / d1;
+        return n1 * v * v + 0.75;
+      }
+      if (v < 2.5 / d1) {
+        v -= 2.25 / d1;
+        return n1 * v * v + 0.9375;
+      }
+      v -= 2.625 / d1;
+      return n1 * v * v + 0.984375;
+    }
+    case 'anticipation': {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return c3 * x * x * x - c1 * x * x;
+    }
     case 'snappy_overshoot': {
       const c1 = 1.70158;
       const c3 = c1 + 1;
@@ -840,6 +883,19 @@ export function evaluateEasing(t: number, easing: AnimationEasing): number {
     default:
       return x;
   }
+}
+
+export function sampleEasingCurvePoints(
+  easing: AnimationEasing,
+  steps = 28
+): Array<{ t: number; value: number }> {
+  const count = Math.max(8, Math.round(steps));
+  const pts: Array<{ t: number; value: number }> = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    pts.push({ t, value: evaluateEasing(t, easing) });
+  }
+  return pts;
 }
 
 export function lerpPoint(a: SkeletonPoint, b: SkeletonPoint, t: number): SkeletonPoint {
@@ -2934,3 +2990,125 @@ export function generateProPresetKeyframes(
     { frame: 20, pose: idleA, easing: 'ease_in_out', note: 'Settle Loop' },
   ];
 }
+
+export interface OnionSkinGhostFrame {
+  frame: number;
+  direction: 'prev' | 'next';
+  step: number;
+  pose: SkeletonPose;
+  opacity: number;
+  tintColor: string;
+  isKeyframe: boolean;
+}
+
+export interface ExtractOnionSkinOptions {
+  keyframes: AnimationKeyframe[];
+  currentFrame: number;
+  enabled: boolean;
+  prevFrames?: number;
+  nextFrames?: number;
+  mode?: 'keyframes' | 'frames';
+  maxFrame?: number;
+  exposureHold?: 1 | 2 | 3;
+  groundLock?: boolean;
+  groundY?: number;
+  autoSquashStretch?: AutoSquashStretchConfig;
+}
+
+const ONION_STEP_OPACITIES = [0.38, 0.24, 0.14] as const;
+
+export function extractOnionSkinGhosts(options: ExtractOnionSkinOptions): OnionSkinGhostFrame[] {
+  if (!options.enabled) return [];
+
+  const prevCount = Math.max(0, Math.min(3, Math.round(options.prevFrames ?? 1)));
+  const nextCount = Math.max(0, Math.min(3, Math.round(options.nextFrames ?? 1)));
+  if (prevCount === 0 && nextCount === 0) return [];
+
+  const sorted = [...options.keyframes].sort((a, b) => a.frame - b.frame);
+  if (sorted.length === 0) return [];
+
+  const mode = options.mode ?? 'keyframes';
+  const cur = Math.round(options.currentFrame);
+  const highestKey = sorted[sorted.length - 1]?.frame ?? 0;
+  const maxFrameBound = Math.max(highestKey, options.maxFrame ?? highestKey, cur + nextCount);
+  const ghosts: OnionSkinGhostFrame[] = [];
+
+  if (mode === 'frames') {
+    const keyframeSet = new Set(sorted.map((k) => k.frame));
+    for (let step = prevCount; step >= 1; step--) {
+      const targetFrame = cur - step;
+      if (targetFrame < 0) continue;
+      const sampled = sampleKeyframedPose({
+        keyframes: sorted,
+        frameFloat: targetFrame,
+        exposureHold: options.exposureHold ?? 1,
+        groundLock: options.groundLock,
+        groundY: options.groundY,
+        autoSquashStretch: options.autoSquashStretch,
+      });
+      ghosts.push({
+        frame: targetFrame,
+        direction: 'prev',
+        step,
+        pose: sampled.pose,
+        opacity: ONION_STEP_OPACITIES[step - 1] ?? 0.14,
+        tintColor: '#F43F5E',
+        isKeyframe: keyframeSet.has(targetFrame),
+      });
+    }
+    for (let step = nextCount; step >= 1; step--) {
+      const targetFrame = cur + step;
+      if (targetFrame > maxFrameBound) continue;
+      const sampled = sampleKeyframedPose({
+        keyframes: sorted,
+        frameFloat: targetFrame,
+        exposureHold: options.exposureHold ?? 1,
+        groundLock: options.groundLock,
+        groundY: options.groundY,
+        autoSquashStretch: options.autoSquashStretch,
+      });
+      ghosts.push({
+        frame: targetFrame,
+        direction: 'next',
+        step,
+        pose: sampled.pose,
+        opacity: ONION_STEP_OPACITIES[step - 1] ?? 0.14,
+        tintColor: '#06B6D4',
+        isKeyframe: keyframeSet.has(targetFrame),
+      });
+    }
+    return ghosts;
+  }
+
+  // Keyframe mode: nearest preceding and succeeding keyframes
+  const prevKeys = sorted.filter((k) => k.frame < cur).reverse().slice(0, prevCount);
+  const nextKeys = sorted.filter((k) => k.frame > cur).slice(0, nextCount);
+
+  for (let i = prevKeys.length - 1; i >= 0; i--) {
+    const step = i + 1;
+    ghosts.push({
+      frame: prevKeys[i].frame,
+      direction: 'prev',
+      step,
+      pose: prevKeys[i].pose,
+      opacity: ONION_STEP_OPACITIES[step - 1] ?? 0.14,
+      tintColor: '#F43F5E',
+      isKeyframe: true,
+    });
+  }
+  for (let i = nextKeys.length - 1; i >= 0; i--) {
+    const step = i + 1;
+    ghosts.push({
+      frame: nextKeys[i].frame,
+      direction: 'next',
+      step,
+      pose: nextKeys[i].pose,
+      opacity: ONION_STEP_OPACITIES[step - 1] ?? 0.14,
+      tintColor: '#06B6D4',
+      isKeyframe: true,
+    });
+  }
+
+  return ghosts;
+}
+

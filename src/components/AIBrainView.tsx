@@ -1,7 +1,17 @@
-import React, { useState } from 'react';
-import { BookOpen, Brain, CheckCircle2, ExternalLink, KeyRound, Plug, Plus, RefreshCw, Search, Shield, Sparkles, Trash2, WifiOff } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, Brain, CheckCircle2, Cpu, ExternalLink, KeyRound, Plug, Plus, RefreshCw, Search, Shield, Sparkles, Trash2, WifiOff, Wrench } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { AIProvider, BrainGenerateResult, BrainMemoryItem, ResearchDossier, TaskRoutingRule } from '../types/workstation';
+
+interface BrainEcosystemStatus {
+  machineTierLabel: string;
+  activeProfile: string;
+  offlineMode: boolean;
+  enabledSkillsCount: number;
+  enabledSkills: Array<{ skillId: string; name: string; classification: string; functions: string[] }>;
+  recommendedModels: Array<{ id: string; name: string; taskDomain: string; placement: string; score: number }>;
+  savedReferencesCount: number;
+}
 
 interface AIBrainViewProps {
   providers: AIProvider[];
@@ -44,6 +54,13 @@ export const AIBrainView: React.FC<AIBrainViewProps> = ({
   const [labRunning, setLabRunning] = useState(false);
   const [labResult, setLabResult] = useState<BrainGenerateResult | null>(null);
   const [labError, setLabError] = useState<string | null>(null);
+  const [ecoStatus, setEcoStatus] = useState<BrainEcosystemStatus | null>(null);
+
+  useEffect(() => {
+    void apiRequest<BrainEcosystemStatus>('/api/brain/status')
+      .then((res) => setEcoStatus(res))
+      .catch(() => null);
+  }, [providers, offlineMode]);
 
   const handleSave = async (p: AIProvider) => {
     const patch: Partial<AIProvider> & { apiKey?: string } = {
@@ -84,6 +101,42 @@ export const AIBrainView: React.FC<AIBrainViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* AI Brain Hardware, Model, Skill & Reference Awareness Status */}
+      {ecoStatus && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Cpu className="w-4 h-4 ws-accent-text" /> AI Brain Ecosystem Integration Status
+            </h3>
+            <span className="font-mono text-xs text-cyan-500">
+              {ecoStatus.machineTierLabel} · Profile: {ecoStatus.activeProfile}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="font-semibold flex items-center gap-1.5">
+                <Wrench className="w-3.5 h-3.5 text-emerald-500" /> Enabled Skills ({ecoStatus.enabledSkillsCount})
+              </div>
+              <div className="text-slate-500">
+                {ecoStatus.enabledSkills.map((s) => s.name).join(', ') || 'None enabled'}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="font-semibold">Hardware-Matched Models ({ecoStatus.recommendedModels.length})</div>
+              <div className="text-slate-500">
+                {ecoStatus.recommendedModels.slice(0, 3).map((m) => `${m.name} (${m.score}%)`).join(', ')}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="font-semibold">Reference Studio Memory</div>
+              <div className="text-slate-500 font-mono tabular-nums">
+                {ecoStatus.savedReferencesCount} saved YouTube / TikTok / Local reference(s) ready for adaptation.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Providers Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

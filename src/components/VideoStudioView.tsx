@@ -47,6 +47,7 @@ import {
 import { PuppetPreview } from './PuppetPreview';
 import { AnimatorStageCanvas } from './AnimatorStageCanvas';
 import { WatermarkSettingsPanel } from './WatermarkSettingsPanel';
+import { LiveTranslationPanel } from './LiveTranslationPanel';
 
 export type StudioTabId =
   | 'stage'
@@ -1587,9 +1588,10 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         </div>
       )}
 
-      {/* TAB 5: SUBTITLES (.SRT), RHUBARB LIP-SYNC, CREDITS & EPISODE PUBLISH PACK */}
+      {/* TAB 5: SUBTITLES (.SRT), LIVE TRANSLATION, RHUBARB LIP-SYNC, CREDITS & EPISODE PUBLISH PACK */}
       {studioTab === 'post' && (
         <div className="space-y-4 text-xs">
+          <LiveTranslationPanel />
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">

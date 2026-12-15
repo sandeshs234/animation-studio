@@ -63,6 +63,7 @@ import {
   ProductionTemplate,
   ProjectRevision,
   ReleaseArtifact,
+  ResourceProfileId,
   RuntimeItem,
   SoundEffectItem,
   StorageSummary,
@@ -76,6 +77,12 @@ import {
   WorkflowTemplate,
   WorkstationSettings,
 } from './types/workstation';
+import {
+  Bookmark,
+  Gauge,
+  Video,
+  Wrench,
+} from 'lucide-react';
 import { apiRequest, formatBytes, formatMb } from './lib/api';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -112,6 +119,10 @@ import {
   SecurityPermissionsView,
   StorageManagerView,
 } from './components/UnifiedModulesViews';
+import { HardwareIntelligenceView } from './components/HardwareIntelligenceView';
+import { ModelIntelligenceView } from './components/ModelIntelligenceView';
+import { VideoReferenceViews } from './components/VideoReferenceViews';
+import { GitHubSkillsViews } from './components/GitHubSkillsViews';
 
 interface BootstrapPayload {
   settings: WorkstationSettings;
@@ -153,21 +164,29 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'home', label: 'Home Dashboard', icon: Home },
       { id: 'ai-brain', label: 'AI Brain', icon: Brain },
+      { id: 'brain-status', label: 'AI Brain Integration Status', icon: Sparkles },
+      { id: 'hardware-audit', label: 'Hardware Intelligence', icon: Cpu },
       { id: 'applications', label: 'AI Applications', icon: Store },
       { id: 'models', label: 'AI Models', icon: Layers },
+      { id: 'model-compatibility', label: 'Model Compatibility', icon: Gauge },
+      { id: 'model-benchmarking', label: 'Model Benchmarking', icon: Activity },
       { id: 'downloads', label: 'Downloads', icon: Download },
       { id: 'task-queue', label: 'Task Queue', icon: ListChecks },
       { id: 'resource-monitor', label: 'Resource Monitor', icon: Activity },
       { id: 'runtimes', label: 'Runtime and Engine Manager', icon: Boxes },
       { id: 'plugins-skills', label: 'Plugins and Skills', icon: Puzzle },
-      { id: 'github-explorer', label: 'GitHub Explorer', icon: GitBranch },
+      { id: 'github-explorer', label: 'GitHub Skills Explorer', icon: GitBranch },
+      { id: 'integrated-tools', label: 'Integrated Tools Manager', icon: Wrench },
     ],
   },
   {
     title: 'CREATIVE PRODUCTION',
     items: [
       { id: 'auto-builder', label: 'Auto Builder · AI Director', icon: Bot },
-      { id: 'video-studio', label: 'Video Production Studio', icon: Film },
+      { id: 'youtube-studio', label: 'YouTube Reference Studio', icon: Video },
+      { id: 'tiktok-studio', label: 'TikTok Reference Studio', icon: Film },
+      { id: 'reference-library', label: 'Reference Library', icon: Bookmark },
+      { id: 'video-studio', label: 'Video Production Studio', icon: Clapperboard },
       { id: 'story-editor', label: 'Story and Script Editor', icon: BookOpen },
       { id: 'storyboard-director', label: 'Storyboard and AI Director', icon: LayoutGrid },
       { id: 'character-factory', label: 'Character Factory', icon: Wand2 },
@@ -659,7 +678,47 @@ export default function App() {
               />
             )}
 
-            {activeNav === 'ai-brain' && (
+            {activeNav === 'hardware-audit' && (
+              <HardwareIntelligenceView
+                activeProfile={(settings.resourceProfile || 'balanced') as ResourceProfileId}
+                onProfileChange={async (profileId) => {
+                  await apiRequest('/api/settings/resource-profile', {
+                    method: 'PUT',
+                    body: JSON.stringify({ profileId }),
+                  });
+                  await refreshAll();
+                }}
+              />
+            )}
+
+            {(activeNav === 'model-compatibility' || activeNav === 'model-benchmarking') && (
+              <ModelIntelligenceView
+                initialTab={activeNav === 'model-benchmarking' ? 'benchmarking' : 'compatibility'}
+                activeProfile={(settings.resourceProfile || 'balanced') as ResourceProfileId}
+                onRefreshWorkstation={refreshAll}
+              />
+            )}
+
+            {(activeNav === 'youtube-studio' ||
+              activeNav === 'tiktok-studio' ||
+              activeNav === 'reference-library') && (
+              <VideoReferenceViews
+                mode={
+                  activeNav === 'youtube-studio'
+                    ? 'youtube'
+                    : activeNav === 'tiktok-studio'
+                      ? 'tiktok'
+                      : 'library'
+                }
+                onProjectCreated={async (projectId, openAuto) => {
+                  setActiveProjectId(projectId);
+                  await refreshAll();
+                  navigate(openAuto ? 'auto-builder' : 'video-studio');
+                }}
+              />
+            )}
+
+            {(activeNav === 'ai-brain' || activeNav === 'brain-status') && (
               <AIBrainView
                 providers={data.providers}
                 routingRules={data.routingRules}
@@ -959,17 +1018,10 @@ export default function App() {
               />
             )}
 
-            {activeNav === 'github-explorer' && (
-              <GitHubExplorerView
-                offlineMode={settings.offlineMode}
-                onStageRepo={async (repo) => {
-                  await apiRequest('/api/github/stage', { method: 'POST', body: JSON.stringify(repo) });
-                  await refreshAll();
-                }}
-                onInstallApp={async (id) => {
-                  await apiRequest(`/api/apps/${id}/install`, { method: 'POST' });
-                  await refreshAll();
-                }}
+            {(activeNav === 'github-explorer' || activeNav === 'integrated-tools') && (
+              <GitHubSkillsViews
+                mode={activeNav === 'integrated-tools' ? 'integrated-tools' : 'explorer'}
+                onRegistryChanged={refreshAll}
               />
             )}
 

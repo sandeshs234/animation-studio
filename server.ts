@@ -8,7 +8,7 @@ import { buildPortableRelease } from './server/portable-builder.js';
 async function startServer() {
   const projectRoot = process.env.WORKSTATION_PROJECT_ROOT || process.cwd();
   const dataDir = process.env.WORKSTATION_DATA_DIR || undefined;
-  const { app, db } = createWorkstationApp({ projectRoot, dataDir });
+  const { app, db, attachLiveTranslation } = createWorkstationApp({ projectRoot, dataDir });
   const PORT = Number(process.env.PORT || 3000);
   const HOST = process.env.WORKSTATION_HOST || '0.0.0.0';
 
@@ -41,9 +41,10 @@ async function startServer() {
       });
   }
 
-  app.listen(PORT, HOST, () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     console.log(`Local AI Workstation Hub listening on http://${HOST}:${PORT}`);
   });
+  attachLiveTranslation(httpServer);
 }
 
 startServer().catch((err) => {

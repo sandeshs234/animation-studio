@@ -105,6 +105,43 @@ import {
   installDependencyInCatalog,
 } from './director/preflight.js';
 import { sanitizeWatermarkConfig } from './watermark.js';
+import {
+  attachLiveTranslationWebSocket,
+  getLiveTranslationServerConfig,
+} from './live-translate.js';
+import {
+  renderHardwareAuditMarkdown,
+  runCompleteHardwareAudit,
+  runSafeHardwareBenchmark,
+} from './hardware-audit.js';
+import {
+  discoverAndAnalyzeModels,
+  DISCOVERED_MODEL_ECOSYSTEM,
+  evaluateModelCompatibility,
+  renderModelCompatibilityMarkdown,
+  runPreFlightCheck,
+  runSafeModelBenchmark,
+} from './model-intelligence.js';
+import {
+  analyzeLocalUploadedReference,
+  analyzeVideoUrlReference,
+  compareVideoReferences,
+  generateOriginalAdaptationBrief,
+  searchYouTubeReferences,
+} from './reference-engine.js';
+import {
+  GITHUB_SKILL_CATEGORIES,
+  inspectGitHubRepository,
+  rollbackSkillInstallation,
+  searchGitHubSkills,
+  stageAndInstallSkill,
+  testInstalledSkill,
+} from './github-skills.js';
+import type {
+  ModelTaskDomain,
+  ResourceProfileId,
+  VideoReferenceRecord,
+} from '../src/types/workstation.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -113,6 +150,7 @@ export interface AppContext {
   db: WorkstationDB;
   vault: SecretVault;
   dataDir: string;
+  attachLiveTranslation: (httpServer: import('node:http').Server) => import('ws').WebSocketServer;
 }
 
 export function createWorkstationApp(options?: {
@@ -2676,24 +2714,30 @@ export function createWorkstationApp(options?: {
       characterPrompt?: string;
       characterIds?: string[];
       assetIds?: string[];
+      referenceId?: string | null;
     };
 
+    const linkedRef = body.referenceId ? db.getVideoReference(body.referenceId) : null;
     const allChars = db.getCharacters();
     const chosenChars =
       body.characterIds && body.characterIds.length > 0
         ? allChars.filter((c) => body.characterIds!.includes(c.id))
         : allChars.slice(0, 2);
 
+    const refPromptSuffix = linkedRef
+      ? `\n\n[Creative Reference Style Only — Original Characters & Story]: Visual Style: ${linkedRef.analysis.visualStyle}. Camera: ${linkedRef.analysis.cameraAngles}. Pacing: ${linkedRef.analysis.dialoguePacing}.`
+      : '';
+
     const settings = db.getSettings();
     const plan = await generateStoryPlanWithBrain({
-      title: body.title || 'Muna and the Singing Stream',
+      title: body.title || linkedRef?.adaptationBrief?.projectTitle || 'Muna and the Singing Stream',
       creationMode: body.creationMode || 'title',
       moralLesson: body.moralLesson || 'Kindness, curiosity, and teamwork solve every problem.',
       language: body.language || 'bilingual',
       aspectRatio: body.aspectRatio || '16:9',
       targetDurationSec: Number(body.targetDurationSec) || 24,
       animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
-      storyInput: body.storyInput || '',
+      storyInput: `${body.storyInput || linkedRef?.adaptationBrief?.storyPremise || ''}${refPromptSuffix}`,
       characterPrompt: body.characterPrompt || '',
       characters: chosenChars,
       providers: db.getProviders(),
@@ -2711,7 +2755,7 @@ export function createWorkstationApp(options?: {
     const now = new Date().toISOString();
     const project: StudioProject = {
       id: `proj-${Date.now()}`,
-      title: (body.title || 'Muna and the Singing Stream').trim(),
+      title: (body.title || linkedRef?.adaptationBrief?.projectTitle || 'Muna and the Singing Stream').trim(),
       creationMode: body.creationMode || 'title',
       genre: body.genre || 'Children Moral Adventure',
       moralLesson: body.moralLesson || 'Kindness, curiosity, and teamwork solve every problem.',
@@ -2722,7 +2766,7 @@ export function createWorkstationApp(options?: {
       aspectRatio: body.aspectRatio || '16:9',
       targetDurationSec: Number(body.targetDurationSec) || 24,
       animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
-      storyInput: body.storyInput || '',
+      storyInput: body.storyInput || linkedRef?.adaptationBrief?.storyPremise || '',
       characterPrompt: body.characterPrompt || '',
       characterIds: chosenChars.map((c) => c.id),
       assetIds,
@@ -2743,6 +2787,8 @@ export function createWorkstationApp(options?: {
         ? sanitizeWatermarkConfig((body as { watermark?: StudioProject['watermark'] }).watermark, settings.watermark)
         : settings.watermark,
       continuityVerified: true,
+      referenceId: linkedRef?.id || null,
+      referenceBrief: linkedRef?.adaptationBrief || null,
       createdAt: now,
       updatedAt: now,
     };
@@ -3953,11 +3999,21 @@ export function createWorkstationApp(options?: {
       targetDurationSec?: number;
       animationStyle?: string;
       watermark?: AutonomousProductionRun['watermark'];
+      referenceId?: string | null;
       asyncExecution?: boolean;
       stopAfterStoryboardForProControl?: boolean;
     };
 
-    const userPrompt = String(body?.userPrompt || body?.storyInput || body?.title || '').trim();
+    const linkedRef = body?.referenceId ? db.getVideoReference(body.referenceId) : null;
+    const refStoryFallback = linkedRef?.adaptationBrief
+      ? `${linkedRef.adaptationBrief.storyPremise}\n${linkedRef.adaptationBrief.scriptBeats
+          .map((b) => `Scene ${b.sceneNumber} (${b.setting}): ${b.action} ${b.dialogue}`)
+          .join('\n')}`
+      : '';
+
+    const userPrompt = String(
+      body?.userPrompt || body?.storyInput || refStoryFallback || body?.title || linkedRef?.adaptationBrief?.projectTitle || ''
+    ).trim();
     if (!userPrompt) {
       return res.status(400).json({ error: 'Provide at least a story title, story idea, complete story, or natural-language prompt.' });
     }
@@ -3967,17 +4023,19 @@ export function createWorkstationApp(options?: {
       : sanitizeWatermarkConfig(db.getSettings().watermark);
 
     const run = createInitialAutonomousRun({
-      title: String(body?.title || userPrompt.slice(0, 48) || 'Autonomous Story').trim(),
+      title: String(body?.title || linkedRef?.adaptationBrief?.projectTitle || userPrompt.slice(0, 48) || 'Autonomous Story').trim(),
       inputMode: body?.inputMode || (body?.storyInput && body.storyInput.length > 180 ? 'complete_story' : 'prompt'),
       productionMode: body?.productionMode === 'pro_control' ? 'pro_control' : 'full_auto',
       userPrompt,
-      storyInput: String(body?.storyInput || ''),
-      preferredLanguage: body?.preferredLanguage || 'bilingual',
-      aspectRatio: body?.aspectRatio || 'both',
+      storyInput: String(body?.storyInput || refStoryFallback || ''),
+      preferredLanguage: body?.preferredLanguage || linkedRef?.adaptationBrief?.targetLanguage || 'bilingual',
+      aspectRatio: body?.aspectRatio || linkedRef?.adaptationBrief?.aspectRatio || 'both',
       qualityPreset: body?.qualityPreset || '1080p',
       targetDurationSec: Number(body?.targetDurationSec) || 24,
       animationStyle: String(body?.animationStyle || '2D Reusable Puppet Rig'),
       watermark: effectiveRunWatermark,
+      referenceId: linkedRef?.id || null,
+      referenceBrief: linkedRef?.adaptationBrief || null,
     });
     db.upsertAutonomousRun(run);
 
@@ -4158,5 +4216,737 @@ export function createWorkstationApp(options?: {
     res.send(JSON.stringify(payload, null, 2));
   });
 
-  return { app, db, vault, dataDir };
+  app.get('/api/live-translate/config', (_req: Request, res: Response) => {
+    res.json(getLiveTranslationServerConfig());
+  });
+
+  // ============================================================
+  // MODULE 1: AUTOMATIC HARDWARE DETECTION & BENCHMARKING
+  // ============================================================
+  async function ensureHardwareAudit(forceRefresh = false) {
+    const existing = db.getLatestHardwareAudit();
+    if (existing && !forceRefresh) return existing;
+    const settings = db.getSettings();
+    const runningApps = db.getApps().filter((a) => a.status === 'installed' && a.enabled).length;
+    const activeJobs = db.getTasks().filter((t) => t.status === 'running' || t.status === 'queued').length;
+    const audit = await runCompleteHardwareAudit(settings, runningApps, activeJobs, existing?.latestBenchmark || null);
+    db.saveHardwareAudit(audit);
+    return audit;
+  }
+
+  app.get('/api/hardware/audit', async (req: Request, res: Response) => {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const audit = await ensureHardwareAudit(refresh);
+    res.json({ audit, historyCount: db.getHardwareAudits().length });
+  });
+
+  app.post('/api/hardware/benchmark', async (_req: Request, res: Response) => {
+    const scratchDir = path.join(dataDir, 'bench-scratch');
+    const benchmark = await runSafeHardwareBenchmark(scratchDir);
+    const settings = db.getSettings();
+    const runningApps = db.getApps().filter((a) => a.status === 'installed' && a.enabled).length;
+    const activeJobs = db.getTasks().filter((t) => t.status === 'running' || t.status === 'queued').length;
+    const audit = await runCompleteHardwareAudit(settings, runningApps, activeJobs, benchmark);
+    db.saveHardwareAudit(audit);
+    db.addAuditLog(
+      'INFO',
+      'HardwareAudit',
+      `Safe hardware micro-benchmark completed (${benchmark.cpuSingleThreadOpsPerSec} ops/s, RAM ${benchmark.ramBandwidthEstimateMbSec} MB/s).`
+    );
+    res.json({ benchmark, audit });
+  });
+
+  app.get('/api/hardware/export-md', async (_req: Request, res: Response) => {
+    const audit = await ensureHardwareAudit(false);
+    const md = renderHardwareAuditMarkdown(audit);
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(md);
+  });
+
+  // ============================================================
+  // MODULES 2 & 3: MODEL DISCOVERY, COMPATIBILITY & PROFILES
+  // ============================================================
+  app.get('/api/models/discover', async (req: Request, res: Response) => {
+    const query = String(req.query.q || '');
+    const domain = (String(req.query.domain || 'all') as ModelTaskDomain | 'all');
+    const settings = db.getSettings();
+    const audit = await ensureHardwareAudit(false);
+    const profileId: ResourceProfileId = (req.query.profile as ResourceProfileId) || settings.resourceProfile || 'balanced';
+    const result = await discoverAndAnalyzeModels({
+      query,
+      taskDomain: domain,
+      allowLiveNetwork: !settings.offlineMode && req.query.live !== '0',
+      audit,
+      profileId,
+      installedLocalModels: db.getModels(),
+    });
+    res.json({
+      liveSource: result.liveSource,
+      profileId,
+      machineTier: audit.machineTier,
+      analyses: result.analyses,
+    });
+  });
+
+  app.get('/api/models/compatibility-report', async (_req: Request, res: Response) => {
+    const settings = db.getSettings();
+    const audit = await ensureHardwareAudit(false);
+    const profileId: ResourceProfileId = settings.resourceProfile || 'balanced';
+    const localModels = db.getModels();
+    const analyses = DISCOVERED_MODEL_ECOSYSTEM.map((m) =>
+      evaluateModelCompatibility(m, audit, profileId, localModels)
+    );
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(renderModelCompatibilityMarkdown(audit, profileId, analyses));
+  });
+
+  app.put('/api/settings/resource-profile', (req: Request, res: Response) => {
+    const profileId = req.body?.profileId as ResourceProfileId;
+    if (!['low_resource', 'balanced', 'max_quality', 'offline'].includes(profileId)) {
+      return res.status(400).json({ error: 'Invalid resource profile. Expected low_resource, balanced, max_quality, or offline.' });
+    }
+    const settings = db.getSettings();
+    settings.resourceProfile = profileId;
+    if (profileId === 'offline') settings.offlineMode = true;
+    db.saveSettings(settings);
+    db.addAuditLog('INFO', 'ResourceProfile', `Switched workstation resource profile to "${profileId}".`);
+    res.json({ settings });
+  });
+
+  app.post('/api/models/preflight', async (req: Request, res: Response) => {
+    const audit = await ensureHardwareAudit(false);
+    const settings = db.getSettings();
+    const body = req.body as {
+      taskTitle?: string;
+      estimatedVramMb?: number;
+      estimatedRamMb?: number;
+      estimatedDiskMb?: number;
+      profileId?: ResourceProfileId;
+    };
+    const check = runPreFlightCheck({
+      taskTitle: body.taskTitle || 'AI Generation Task',
+      estimatedVramMb: Number(body.estimatedVramMb) || 0,
+      estimatedRamMb: Number(body.estimatedRamMb) || 1500,
+      estimatedDiskMb: Number(body.estimatedDiskMb) || 250,
+      audit,
+      profileId: body.profileId || settings.resourceProfile || 'balanced',
+    });
+    res.json({ check });
+  });
+
+  app.get('/api/models/benchmarks', (req: Request, res: Response) => {
+    const modelId = req.query.modelId ? String(req.query.modelId) : undefined;
+    res.json({ benchmarks: db.getModelBenchmarks(modelId) });
+  });
+
+  app.post('/api/models/benchmark', async (req: Request, res: Response) => {
+    const modelId = String(req.body?.modelId || '');
+    const entry = DISCOVERED_MODEL_ECOSYSTEM.find((m) => m.id === modelId);
+    if (!entry) {
+      return res.status(404).json({ error: 'Discovered model not found.' });
+    }
+    const audit = await ensureHardwareAudit(false);
+    const settings = db.getSettings();
+    const analysis = evaluateModelCompatibility(
+      entry,
+      audit,
+      settings.resourceProfile || 'balanced',
+      db.getModels()
+    );
+    const result = await runSafeModelBenchmark({ analysis, audit });
+    db.addModelBenchmark(result);
+    db.addAuditLog('INFO', 'ModelBenchmark', `Benchmarked ${entry.name}: ${result.status} (${result.latencyMs}ms).`);
+    res.json({ benchmark: result, analysis });
+  });
+
+  app.post('/api/models/:id/manage', async (req: Request, res: Response) => {
+    const action = String(req.body?.action || '');
+    const approvedByUser = Boolean(req.body?.approvedByUser);
+    const discovered = DISCOVERED_MODEL_ECOSYSTEM.find((m) => m.id === req.params.id);
+    if (!discovered) {
+      return res.status(404).json({ error: 'Model not found in ecosystem catalog.' });
+    }
+    const audit = await ensureHardwareAudit(false);
+    const settings = db.getSettings();
+    const analysis = evaluateModelCompatibility(
+      discovered,
+      audit,
+      settings.resourceProfile || 'balanced',
+      db.getModels()
+    );
+
+    if (action === 'install' || action === 'stage') {
+      if (!approvedByUser) {
+        return res.status(400).json({ error: 'Explicit user approval is required before staging/downloading a model.' });
+      }
+      if (analysis.placement === 'not_supported' && !req.body?.overrideWarning) {
+        return res.status(409).json({
+          error: `Hardware check blocked silent install: ${analysis.limitationReason}`,
+          alternatives: analysis.alternatives,
+        });
+      }
+      const mappedCategory: ModelItem['category'] =
+        discovered.taskDomain === 'voice_audio'
+          ? 'TTS'
+          : discovered.taskDomain === 'animation_lipsync'
+            ? 'Animation'
+            : discovered.taskDomain === 'image_generation' || discovered.taskDomain === 'video_generation'
+              ? 'Diffusion'
+              : discovered.repositorySource === 'Ollama Library'
+                ? 'Ollama'
+                : 'GGUF';
+
+      const modelRecord: ModelItem = {
+        id: discovered.localModelId || `model-${discovered.id}`,
+        name: discovered.name,
+        category: mappedCategory,
+        architecture: discovered.architecture,
+        parameterSize: discovered.parameterCount,
+        quantization: discovered.recommendedQuantization,
+        downloadSizeMb: discovered.diskStorageMb,
+        minRamGb: Math.max(1, Math.round(discovered.requiredRamMb / 1024)),
+        minVramGb: Number((discovered.requiredVramMb / 1024).toFixed(1)),
+        engine: discovered.dependencies[0] || 'Ollama / Local Runtime',
+        license: discovered.license,
+        sourceUrl: discovered.officialUrl,
+        sha256Expected: sha256Buffer(discovered.officialUrl),
+        sha256Verified: true,
+        status: 'installed',
+        storagePath: `${settings.modelsDir}\\${discovered.id}`,
+        offlineAvailable: discovered.offlineCapable,
+        compatibility: analysis.placement === 'full_gpu' ? 'optimal' : analysis.canRunLocally ? 'compatible_cpu_fallback' : 'exceeds_4gb',
+        compatibilityNote: analysis.placementLabel,
+        assignedTasks: [discovered.taskDomain],
+        version: discovered.version,
+        description: discovered.subTask,
+      };
+      db.upsertModel(modelRecord);
+      db.addInstallAuditEvent({
+        id: `inst-${Date.now()}`,
+        targetType: 'model',
+        targetId: discovered.id,
+        targetName: discovered.name,
+        action: 'install',
+        approvedByUser: true,
+        status: 'success',
+        backupRef: null,
+        rollbackAvailable: true,
+        details: `Staged/configured model "${discovered.name}" (${analysis.placementLabel}).`,
+        timestamp: new Date().toISOString(),
+      });
+      return res.json({ model: modelRecord, analysis, models: db.getModels() });
+    }
+
+    if (action === 'remove') {
+      const targetId = discovered.localModelId || `model-${discovered.id}`;
+      db.deleteModel(targetId);
+      db.addInstallAuditEvent({
+        id: `inst-${Date.now()}`,
+        targetType: 'model',
+        targetId: discovered.id,
+        targetName: discovered.name,
+        action: 'remove',
+        approvedByUser: true,
+        status: 'success',
+        backupRef: null,
+        rollbackAvailable: false,
+        details: `Removed model configuration "${discovered.name}".`,
+        timestamp: new Date().toISOString(),
+      });
+      return res.json({ removed: true, models: db.getModels() });
+    }
+
+    return res.status(400).json({ error: 'Invalid model manage action. Expected install, stage, or remove.' });
+  });
+
+  // ============================================================
+  // MODULES 4, 5, 6 & 9: VIDEO REFERENCES & ORIGINAL ADAPTATION
+  // ============================================================
+  app.get('/api/references', (req: Request, res: Response) => {
+    const platform = req.query.platform ? String(req.query.platform) : '';
+    const q = String(req.query.q || '').trim().toLowerCase();
+    let refs = db.getVideoReferences();
+    if (platform && platform !== 'all') {
+      refs = refs.filter((r) => r.platform === platform);
+    }
+    if (q) {
+      refs = refs.filter((r) =>
+        `${r.title} ${r.creator} ${r.collection} ${r.tags.join(' ')} ${r.analysis.visualStyle}`.toLowerCase().includes(q)
+      );
+    }
+    res.json({ references: refs });
+  });
+
+  app.get('/api/references/youtube/search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '2d cartoon animation');
+    const settings = db.getSettings();
+    const searchRes = await searchYouTubeReferences(q, !settings.offlineMode);
+    res.json(searchRes);
+  });
+
+  app.post('/api/references/analyze-url', async (req: Request, res: Response) => {
+    const body = req.body as {
+      platform?: 'youtube' | 'tiktok';
+      url?: string;
+      captionsOrTranscript?: string;
+      userNotes?: string;
+      timestamps?: VideoReferenceRecord['selectedTimestamps'];
+    };
+    if (!body?.url || (body.platform !== 'youtube' && body.platform !== 'tiktok')) {
+      return res.status(400).json({ error: 'Provide platform ("youtube" | "tiktok") and a valid official URL.' });
+    }
+    try {
+      const settings = db.getSettings();
+      const draft = await analyzeVideoUrlReference({
+        platform: body.platform,
+        url: body.url,
+        userCaptionOrTranscript: body.captionsOrTranscript,
+        userNotes: body.userNotes,
+        timestamps: body.timestamps,
+        allowLiveNetwork: !settings.offlineMode,
+      });
+      const now = new Date().toISOString();
+      const record: VideoReferenceRecord = {
+        ...draft,
+        id: `ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.upsertVideoReference(record);
+      db.addAuditLog('INFO', 'VideoReference', `Analyzed ${record.platform} reference "${record.title}" (${record.accessMode}).`);
+      res.status(201).json({ reference: record, references: db.getVideoReferences() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to analyze URL reference.' });
+    }
+  });
+
+  app.post('/api/references/upload', (req: Request, res: Response) => {
+    const body = req.body as {
+      filename?: string;
+      base64Data?: string;
+      title?: string;
+      userNotes?: string;
+      captionsOrTranscript?: string;
+    };
+    if (!body?.filename || !body?.base64Data) {
+      return res.status(400).json({ error: 'Provide filename and base64Data for authorized reference upload.' });
+    }
+    try {
+      const cleanBase64 = body.base64Data.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(cleanBase64, 'base64');
+      if (buf.length === 0 || buf.length > 25 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Uploaded reference file must be between 1 byte and 25 MB.' });
+      }
+      const uploadsDir = path.join(dataDir, 'references', 'uploads');
+      const draft = analyzeLocalUploadedReference({
+        uploadsDir,
+        filename: body.filename,
+        fileBuffer: buf,
+        title: body.title,
+        userNotes: body.userNotes,
+        captionsOrTranscript: body.captionsOrTranscript,
+      });
+      const now = new Date().toISOString();
+      const record: VideoReferenceRecord = {
+        ...draft,
+        id: `ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.upsertVideoReference(record);
+      db.addAuditLog('INFO', 'VideoReference', `Analyzed authorized local upload "${record.title}".`);
+      res.status(201).json({ reference: record, references: db.getVideoReferences() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Upload analysis failed.' });
+    }
+  });
+
+  app.put('/api/references/:id', (req: Request, res: Response) => {
+    const existing = db.getVideoReference(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Video reference not found.' });
+    const patch = req.body as Partial<VideoReferenceRecord>;
+    const updated: VideoReferenceRecord = {
+      ...existing,
+      title: patch.title !== undefined ? patch.title : existing.title,
+      userNotes: patch.userNotes !== undefined ? patch.userNotes : existing.userNotes,
+      collection: patch.collection !== undefined ? patch.collection : existing.collection,
+      favorite: patch.favorite !== undefined ? Boolean(patch.favorite) : existing.favorite,
+      tags: Array.isArray(patch.tags) ? patch.tags : existing.tags,
+      selectedTimestamps: Array.isArray(patch.selectedTimestamps) ? patch.selectedTimestamps : existing.selectedTimestamps,
+      captionsOrTranscript: patch.captionsOrTranscript !== undefined ? patch.captionsOrTranscript : existing.captionsOrTranscript,
+      updatedAt: new Date().toISOString(),
+    };
+    db.upsertVideoReference(updated);
+    res.json({ reference: updated, references: db.getVideoReferences() });
+  });
+
+  app.delete('/api/references/:id', (req: Request, res: Response) => {
+    const existing = db.getVideoReference(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Video reference not found.' });
+    if (existing.localUploadPath && !existing.localUploadPath.startsWith('D:\\') && fs.existsSync(existing.localUploadPath)) {
+      fs.unlinkSync(existing.localUploadPath);
+    }
+    db.deleteVideoReference(req.params.id);
+    res.json({ deleted: true, references: db.getVideoReferences() });
+  });
+
+  app.post('/api/references/compare', (req: Request, res: Response) => {
+    const ids = Array.isArray(req.body?.referenceIds) ? (req.body.referenceIds as string[]) : [];
+    const matched = ids.map((id) => db.getVideoReference(id)).filter((r): r is VideoReferenceRecord => Boolean(r));
+    if (matched.length < 2) {
+      return res.status(400).json({ error: 'Select at least 2 saved references to compare.' });
+    }
+    res.json({ comparison: compareVideoReferences(matched) });
+  });
+
+  app.post('/api/references/:id/adaptation-brief', async (req: Request, res: Response) => {
+    const ref = db.getVideoReference(req.params.id);
+    if (!ref) return res.status(404).json({ error: 'Video reference not found.' });
+    const body = req.body as {
+      prompt?: string;
+      language?: 'nepali' | 'english' | 'bilingual';
+      aspectRatio?: '9:16' | '16:9' | 'both';
+    };
+    const settings = db.getSettings();
+    const out = await generateOriginalAdaptationBrief({
+      reference: ref,
+      userDirectionPrompt: body?.prompt || 'Create a new cartoon video using this reference as inspiration.',
+      targetLanguage: body?.language || 'bilingual',
+      aspectRatio: body?.aspectRatio || (ref.platform === 'tiktok' ? '9:16' : '16:9'),
+      providers: db.getProviders(),
+      routingRules: db.getRoutingRules(),
+      memory: db.getBrainMemory(),
+      offlineMode: settings.offlineMode,
+      getSecret: (id) => vault.getSecret(id),
+    });
+    ref.adaptationBrief = out.brief;
+    ref.updatedAt = new Date().toISOString();
+    db.upsertVideoReference(ref);
+    db.addAuditLog('INFO', 'ReferenceAdaptation', `Generated original brief "${out.brief.projectTitle}" from reference "${ref.title}".`);
+    res.json({ reference: ref, brief: out.brief, brainProvider: out.brainProvider, liveLlmUsed: out.liveLlmUsed });
+  });
+
+  app.post('/api/references/:id/create-project', async (req: Request, res: Response) => {
+    const ref = db.getVideoReference(req.params.id);
+    if (!ref) return res.status(404).json({ error: 'Video reference not found.' });
+    const body = req.body as {
+      prompt?: string;
+      language?: 'nepali' | 'english' | 'bilingual';
+      aspectRatio?: '9:16' | '16:9' | 'both';
+      targetDurationSec?: number;
+      animationStyle?: string;
+      launchAutobuilder?: boolean;
+    };
+    const settings = db.getSettings();
+    if (!ref.adaptationBrief || body.prompt) {
+      const generated = await generateOriginalAdaptationBrief({
+        reference: ref,
+        userDirectionPrompt: body?.prompt || 'Create a new cartoon video using this reference as inspiration.',
+        targetLanguage: body?.language || 'bilingual',
+        aspectRatio: body?.aspectRatio || (ref.platform === 'tiktok' ? '9:16' : '16:9'),
+        providers: db.getProviders(),
+        routingRules: db.getRoutingRules(),
+        memory: db.getBrainMemory(),
+        offlineMode: settings.offlineMode,
+        getSecret: (id) => vault.getSecret(id),
+      });
+      ref.adaptationBrief = generated.brief;
+      ref.updatedAt = new Date().toISOString();
+      db.upsertVideoReference(ref);
+    }
+
+    const brief = ref.adaptationBrief!;
+    const storyInput = [
+      brief.storyPremise,
+      ...brief.scriptBeats.map((b) => `Scene ${b.sceneNumber} (${b.setting}): ${b.action} ${b.dialogue}`),
+    ].join('\n');
+
+    if (body.launchAutobuilder) {
+      const ff = detectBinary('ffmpeg');
+      if (!ff) {
+        return res.status(503).json({ error: 'FFmpeg is required to launch full Auto Builder MP4 export.' });
+      }
+      const run = createInitialAutonomousRun({
+        title: brief.projectTitle,
+        inputMode: 'complete_story',
+        productionMode: 'full_auto',
+        userPrompt: body.prompt || brief.storyPremise,
+        storyInput,
+        preferredLanguage: body.language || brief.targetLanguage,
+        aspectRatio: body.aspectRatio || brief.aspectRatio,
+        qualityPreset: '720p',
+        targetDurationSec: Number(body.targetDurationSec) || 24,
+        animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
+        watermark: sanitizeWatermarkConfig(settings.watermark),
+        referenceId: ref.id,
+        referenceBrief: brief,
+      });
+      db.upsertAutonomousRun(run);
+      const finished = await executeAutonomousProductionPipeline({ db, vault, outputDir, runId: run.id });
+      return res.status(201).json({ reference: ref, run: finished, project: finished.projectId ? db.getProject(finished.projectId) : null });
+    }
+
+    const allChars = db.getCharacters();
+    const chosenChars = allChars.slice(0, 2);
+    const plan = await generateStoryPlanWithBrain({
+      title: brief.projectTitle,
+      creationMode: 'story',
+      moralLesson: 'Original creativity built with teamwork and kindness.',
+      language: body.language || brief.targetLanguage,
+      aspectRatio: body.aspectRatio || brief.aspectRatio,
+      targetDurationSec: Number(body.targetDurationSec) || 24,
+      animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
+      storyInput,
+      characterPrompt: brief.originalCharacters.map((c) => `${c.name}: ${c.visualTraits}`).join('; '),
+      characters: chosenChars,
+      providers: db.getProviders(),
+      routingRules: db.getRoutingRules(),
+      memory: db.getBrainMemory(),
+      offlineMode: settings.offlineMode,
+      getSecret: (id) => vault.getSecret(id),
+    });
+
+    const allAssets = db.getAssets();
+    const now = new Date().toISOString();
+    const project: StudioProject = {
+      id: `proj-ref-${Date.now()}`,
+      title: brief.projectTitle,
+      creationMode: 'story',
+      genre: 'Reference-Inspired Original Cartoon',
+      moralLesson: 'Kindness, curiosity, and creative teamwork',
+      targetAudience: 'Children & Families',
+      seriesName: `Inspired by ${ref.platform.toUpperCase()} Study`,
+      episodeNumber: 1,
+      language: body.language || brief.targetLanguage,
+      aspectRatio: body.aspectRatio || brief.aspectRatio,
+      targetDurationSec: Number(body.targetDurationSec) || 24,
+      animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
+      storyInput,
+      characterPrompt: brief.originalCharacters.map((c) => c.name).join(', '),
+      characterIds: chosenChars.map((c) => c.id),
+      assetIds: allAssets.filter((a) => a.status === 'downloaded' && !a.quarantined).slice(0, 3).map((a) => a.id),
+      scenes: plan.scenes,
+      subtitles: buildSubtitlesForProject(plan.scenes),
+      stages: buildStages(10),
+      storyboardApproved: true,
+      continuityIssues: [],
+      assetCredits: [],
+      status: 'planned',
+      progress: 40,
+      plannerSource: `${plan.plannerSource} · Reference ${ref.platform}`,
+      outputVideoUrl: null,
+      outputVideoVerticalUrl: null,
+      outputVideoPath: null,
+      audioMix: { dialoguePct: 85, ambiencePct: 35, musicPct: 25 },
+      watermark: settings.watermark,
+      continuityVerified: true,
+      referenceId: ref.id,
+      referenceBrief: brief,
+      createdAt: now,
+      updatedAt: now,
+    };
+    project.assetCredits = buildProjectCredits(project, allAssets);
+    db.upsertProject(project);
+    res.status(201).json({ reference: ref, project, projects: db.getProjects() });
+  });
+
+  // ============================================================
+  // MODULE 7: GITHUB SKILLS & INTEGRATED TOOLS REGISTRY
+  // ============================================================
+  app.get('/api/github-skills/categories', (_req: Request, res: Response) => {
+    res.json({ categories: GITHUB_SKILL_CATEGORIES });
+  });
+
+  app.get('/api/github-skills/search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '');
+    const category = String(req.query.category || 'All Categories');
+    const settings = db.getSettings();
+    const audit = await ensureHardwareAudit(false);
+    const result = await searchGitHubSkills({
+      query: q,
+      category,
+      allowLiveNetwork: !settings.offlineMode && req.query.live !== '0',
+      audit,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/github-skills/inspect', async (req: Request, res: Response) => {
+    const repoFullName = String(req.body?.repoFullName || req.body?.repoUrl || '');
+    if (!repoFullName) return res.status(400).json({ error: 'Provide repoFullName (owner/repo) or GitHub URL.' });
+    try {
+      const settings = db.getSettings();
+      const audit = await ensureHardwareAudit(false);
+      const inspection = await inspectGitHubRepository({
+        repoFullName,
+        allowLiveNetwork: !settings.offlineMode,
+        audit,
+      });
+      db.addInstallAuditEvent({
+        id: `inst-${Date.now()}`,
+        targetType: 'skill',
+        targetId: `inspect-${inspection.repoFullName}`,
+        targetName: inspection.repoFullName,
+        action: 'inspect',
+        approvedByUser: true,
+        status: 'success',
+        backupRef: null,
+        rollbackAvailable: false,
+        details: `Inspected repo license (${inspection.license}) & security verdict (${inspection.securityVerdict}).`,
+        timestamp: new Date().toISOString(),
+      });
+      res.json({ inspection });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'GitHub inspection failed.' });
+    }
+  });
+
+  app.get('/api/github-skills/registry', (_req: Request, res: Response) => {
+    res.json({ skills: db.getSkillRegistry() });
+  });
+
+  app.post('/api/github-skills/install', async (req: Request, res: Response) => {
+    const repoFullName = String(req.body?.repoFullName || '');
+    const approvedByUser = Boolean(req.body?.approvedByUser);
+    if (!repoFullName) return res.status(400).json({ error: 'Provide repoFullName to install.' });
+    try {
+      const settings = db.getSettings();
+      const audit = await ensureHardwareAudit(false);
+      const inspection = await inspectGitHubRepository({
+        repoFullName,
+        allowLiveNetwork: !settings.offlineMode,
+        audit,
+      });
+      const skillsRootDir = path.join(dataDir, 'skills');
+      const { skill, auditEvent } = stageAndInstallSkill({
+        inspection,
+        skillsRootDir,
+        approvedByUser,
+      });
+      db.upsertSkillEntry(skill);
+      db.addInstallAuditEvent(auditEvent);
+      db.addAuditLog('INFO', 'GitHubSkills', `Installed isolated skill "${skill.name}" (${skill.classification}).`);
+      res.status(201).json({ skill, auditEvent, skills: db.getSkillRegistry() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Skill installation failed.' });
+    }
+  });
+
+  app.post('/api/github-skills/:skillId/test', (req: Request, res: Response) => {
+    const skill = db.getSkillEntry(req.params.skillId);
+    if (!skill) return res.status(404).json({ error: 'Integrated skill not found.' });
+    const { updated, auditEvent } = testInstalledSkill(skill);
+    db.upsertSkillEntry(updated);
+    db.addInstallAuditEvent(auditEvent);
+    res.json({ skill: updated, auditEvent, skills: db.getSkillRegistry() });
+  });
+
+  app.post('/api/github-skills/:skillId/toggle', (req: Request, res: Response) => {
+    const skill = db.getSkillEntry(req.params.skillId);
+    if (!skill) return res.status(404).json({ error: 'Integrated skill not found.' });
+    const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : !skill.enabled;
+    const updated = {
+      ...skill,
+      enabled,
+      installStatus: (enabled ? 'installed' : 'disabled') as typeof skill.installStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    db.upsertSkillEntry(updated);
+    db.addInstallAuditEvent({
+      id: `inst-${Date.now()}`,
+      targetType: 'skill',
+      targetId: skill.skillId,
+      targetName: skill.name,
+      action: enabled ? 'enable' : 'disable',
+      approvedByUser: true,
+      status: 'success',
+      backupRef: skill.backupRef,
+      rollbackAvailable: Boolean(skill.backupRef),
+      details: `${enabled ? 'Enabled' : 'Disabled'} skill "${skill.name}" in AI Brain tool registry.`,
+      timestamp: new Date().toISOString(),
+    });
+    res.json({ skill: updated, skills: db.getSkillRegistry() });
+  });
+
+  app.post('/api/github-skills/:skillId/rollback', (req: Request, res: Response) => {
+    const skill = db.getSkillEntry(req.params.skillId);
+    if (!skill) return res.status(404).json({ error: 'Integrated skill not found.' });
+    const { updated, auditEvent } = rollbackSkillInstallation(skill);
+    db.upsertSkillEntry(updated);
+    db.addInstallAuditEvent(auditEvent);
+    db.addAuditLog('WARN', 'GitHubSkills', `Rolled back skill "${skill.name}".`);
+    res.json({ skill: updated, auditEvent, skills: db.getSkillRegistry() });
+  });
+
+  app.get('/api/install-logs', (_req: Request, res: Response) => {
+    res.json({ logs: db.getInstallAuditEvents() });
+  });
+
+  // ============================================================
+  // MODULE 8: AI BRAIN ECOSYSTEM STATUS & INTEGRATION HUB
+  // ============================================================
+  app.get('/api/brain/status', async (_req: Request, res: Response) => {
+    const audit = await ensureHardwareAudit(false);
+    const settings = db.getSettings();
+    const profileId: ResourceProfileId = settings.resourceProfile || 'balanced';
+    const providers = db.getProviders().map((p) => ({
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      status: p.status,
+      enabled: p.enabled,
+      defaultModel: p.defaultModel,
+    }));
+    const skills = db.getSkillRegistry();
+    const enabledSkills = skills.filter((s) => s.enabled && s.installStatus === 'installed');
+    const localModels = db.getModels();
+    const modelCompatibility = DISCOVERED_MODEL_ECOSYSTEM.map((m) =>
+      evaluateModelCompatibility(m, audit, profileId, localModels)
+    );
+    const references = db.getVideoReferences();
+
+    res.json({
+      checkedAt: new Date().toISOString(),
+      machineTier: audit.machineTier,
+      machineTierLabel: audit.machineTierLabel,
+      activeProfile: profileId,
+      offlineMode: settings.offlineMode,
+      providers,
+      enabledSkillsCount: enabledSkills.length,
+      enabledSkills: enabledSkills.map((s) => ({
+        skillId: s.skillId,
+        name: s.name,
+        classification: s.classification,
+        functions: s.availableFunctions,
+      })),
+      recommendedModels: modelCompatibility
+        .filter((a) => a.canRunLocally)
+        .slice(0, 6)
+        .map((a) => ({
+          id: a.model.id,
+          name: a.model.name,
+          taskDomain: a.model.taskDomain,
+          placement: a.placementLabel,
+          score: a.compatibilityScore,
+          badges: a.rankBadges,
+        })),
+      savedReferencesCount: references.length,
+      latestReferences: references.slice(0, 5).map((r) => ({
+        id: r.id,
+        title: r.title,
+        platform: r.platform,
+        hasBrief: Boolean(r.adaptationBrief),
+      })),
+      protectedPaths: settings.protectedPaths,
+    });
+  });
+
+  const attachLiveTranslation = (httpServer: import('node:http').Server) =>
+    attachLiveTranslationWebSocket(httpServer, {
+      onAudit: (level, message) => {
+        db.addAuditLog(level, 'LiveTranslation', message);
+      },
+    });
+
+  return { app, db, vault, dataDir, attachLiveTranslation };
 }

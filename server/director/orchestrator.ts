@@ -5,6 +5,7 @@ import {
   AutonomousProductionRun,
   BrandWatermarkConfig,
   DirectorAgentId,
+  OriginalAdaptationBrief,
   StudioProject,
 } from '../../src/types/workstation.js';
 import { WorkstationDB } from '../db.js';
@@ -47,6 +48,8 @@ export function createInitialAutonomousRun(params: {
   targetDurationSec: number;
   animationStyle: string;
   watermark?: BrandWatermarkConfig;
+  referenceId?: string | null;
+  referenceBrief?: OriginalAdaptationBrief | null;
 }): AutonomousProductionRun {
   const now = new Date().toISOString();
   const id = `autorun-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -99,6 +102,8 @@ export function createInitialAutonomousRun(params: {
         message: `Started ${params.productionMode === 'full_auto' ? 'MODE A (Full Auto)' : 'MODE B (Pro Control)'} production "${params.title}".`,
       },
     ],
+    referenceId: params.referenceId || null,
+    referenceBrief: params.referenceBrief || null,
     createdAt: now,
     updatedAt: now,
     completedAt: null,
@@ -268,6 +273,8 @@ export async function executeAutonomousProductionPipeline(params: {
         audioMix: { dialoguePct: 90, ambiencePct: 35, musicPct: 22 },
         watermark: run.watermark,
         continuityVerified: true,
+        referenceId: run.referenceId || null,
+        referenceBrief: run.referenceBrief || null,
         createdAt: now,
         updatedAt: now,
       };

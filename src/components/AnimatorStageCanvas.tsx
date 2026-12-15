@@ -12,6 +12,8 @@ import {
   Grid,
   Layers,
   Lock,
+  Maximize2,
+  Minus,
   Pause,
   Play,
   Plus,
@@ -23,6 +25,8 @@ import {
   Trash2,
   Unlock,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import {
@@ -42,7 +46,9 @@ import {
   enforceGroundCollision,
   extractIkFootPlantCurve,
   extractMotionPathArcs,
+  extractOnionSkinGhosts,
   extractSquashStretchCurve,
+  EASING_CURVE_OPTIONS,
   flipLimbBend,
   generateProPresetKeyframes,
   getDefaultSkeletonPose,
@@ -52,6 +58,7 @@ import {
   LIMB_END_EFFECTORS,
   pinFeetToFloor,
   resetMotionArcHandles,
+  sampleEasingCurvePoints,
   sampleKeyframedPose,
   STAGE_HEIGHT,
   STAGE_WIDTH,
@@ -59,6 +66,19 @@ import {
   toggleLimbPole,
   updateKeyframeMotionArcHandle,
 } from '../lib/skeletonEngine';
+import {
+  buildTimelineRulerTicks,
+  clampTimelineFramePx,
+  computeFitTimelineFramePx,
+  computeScrollLeftForFrame,
+  computeTimelineZoomPercent,
+  computeVisibleFrameWindow,
+  DEFAULT_TIMELINE_FRAME_PX,
+  formatTimelineTimecode,
+  MAX_TIMELINE_FRAME_PX,
+  MIN_TIMELINE_FRAME_PX,
+  stepTimelineZoom,
+} from '../lib/timelineZoom';
 import {
   AnimationEasing,
   AnimationKeyframe,
@@ -134,9 +154,17 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
   onSaveSceneAnimation,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const timelineViewportRef = useRef<HTMLDivElement | null>(null);
   const [fps, setFps] = useState<12 | 24>(activeScene?.fps || 12);
   const [exposureHold, setExposureHold] = useState<1 | 2 | 3>(activeScene?.exposureHold || 2);
   const [onionEnabled, setOnionEnabled] = useState(activeScene?.onionSkin?.enabled ?? true);
+  const [onionPrevFrames, setOnionPrevFrames] = useState<number>(
+    activeScene?.onionSkin?.prevFrames ?? 2
+  );
+  const [onionNextFrames, setOnionNextFrames] = useState<number>(
+    activeScene?.onionSkin?.nextFrames ?? 2
+  );
+  const [onionMode, setOnionMode] = useState<'keyframes' | 'frames'>('keyframes');
   const [showHandles, setShowHandles] = useState(true);
   const [showPoles, setShowPoles] = useState(true);
   const [showArcs, setShowArcs] = useState(true);
@@ -158,6 +186,12 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
   } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentFrame, setCurrentFrame] = useState(0);
+  const [timelineDurationSec, setTimelineDurationSec] = useState<number>(() =>
+    Math.max(3, Math.min(30, Math.round(activeScene?.durationSec || 3)))
+  );
+  const [timelineFramePx, setTimelineFramePx] = useState<number>(DEFAULT_TIMELINE_FRAME_PX);
+  const [timelineViewportWidth, setTimelineViewportWidth] = useState<number>(720);
+  const [timelineScrollLeft, setTimelineScrollLeft] = useState<number>(0);
   const [dragJoint, setDragJoint] = useState<DraggableJointKey | null>(null);
   const [dragPole, setDragPole] = useState<LimbEndEffector | null>(null);
   const [selectedJoint, setSelectedJoint] = useState<DraggableJointKey>('handR');
@@ -202,6 +236,10 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
     }
     if (activeScene?.fps) setFps(activeScene.fps);
     if (activeScene?.exposureHold) setExposureHold(activeScene.exposureHold);
+    setOnionEnabled(activeScene?.onionSkin?.enabled ?? true);
+    setOnionPrevFrames(activeScene?.onionSkin?.prevFrames ?? 2);
+    setOnionNextFrames(activeScene?.onionSkin?.nextFrames ?? 2);
+    setTimelineDurationSec(Math.max(3, Math.min(30, Math.round(activeScene?.durationSec || 3))));
     setGroundLock(activeScene?.groundLock ?? true);
     setGroundY(activeScene?.groundY ?? 174);
     setAutoSquashStretch(activeScene?.autoSquashStretch || DEFAULT_AUTO_SQUASH_STRETCH);
@@ -212,8 +250,65 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
 
   const maxFrame = useMemo(() => {
     const highestKey = keyframes.reduce((m, k) => Math.max(m, k.frame), 0);
-    return Math.max(fps === 24 ? 47 : 31, highestKey + 4);
-  }, [keyframes, fps]);
+    const minByDuration = Math.max(24, timelineDurationSec * fps - 1);
+    return Math.max(minByDuration, highestKey + 4);
+  }, [keyframes, fps, timelineDurationSec]);
+
+  const totalFrames = maxFrame + 1;
+  const totalTimelineWidthPx = totalFrames * timelineFramePx;
+
+  useEffect(() => {
+    const el = timelineViewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setTimelineViewportWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const visibleTimelineWindow = useMemo(
+    () =>
+      computeVisibleFrameWindow({
+        scrollLeftPx: timelineScrollLeft,
+        viewportWidthPx: timelineViewportWidth,
+        framePx: timelineFramePx,
+        totalFrames,
+        fps,
+      }),
+    [timelineScrollLeft, timelineViewportWidth, timelineFramePx, totalFrames, fps]
+  );
+
+  const timelineRulerTicks = useMemo(
+    () => buildTimelineRulerTicks({ maxFrame, fps, framePx: timelineFramePx }),
+    [maxFrame, fps, timelineFramePx]
+  );
+
+  const centerTimelineOnFrame = (targetFrame: number, framePxOverride = timelineFramePx) => {
+    const el = timelineViewportRef.current;
+    if (!el) return;
+    const viewW = el.clientWidth || timelineViewportWidth;
+    const nextScroll = computeScrollLeftForFrame({
+      frame: targetFrame,
+      framePx: framePxOverride,
+      viewportWidthPx: viewW,
+      totalFrames,
+    });
+    el.scrollLeft = nextScroll;
+    setTimelineScrollLeft(nextScroll);
+  };
+
+  const applyTimelineZoom = (nextPxRaw: number, anchorFrame = currentFrame) => {
+    const nextPx = clampTimelineFramePx(nextPxRaw);
+    setTimelineFramePx(nextPx);
+    requestAnimationFrame(() => {
+      centerTimelineOnFrame(anchorFrame, nextPx);
+    });
+  };
 
   useEffect(() => {
     if (!playing) return;
@@ -240,8 +335,40 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
 
   const exactKeyframe = keyframes.find((k) => k.frame === currentFrame) || null;
   const sortedKeyframes = useMemo(() => [...keyframes].sort((a, b) => a.frame - b.frame), [keyframes]);
-  const prevKeyframe = [...sortedKeyframes].reverse().find((k) => k.frame < currentFrame) || null;
-  const nextKeyframe = sortedKeyframes.find((k) => k.frame > currentFrame) || null;
+  const onionGhosts = useMemo(
+    () =>
+      extractOnionSkinGhosts({
+        keyframes: sortedKeyframes,
+        currentFrame,
+        enabled: onionEnabled,
+        prevFrames: onionPrevFrames,
+        nextFrames: onionNextFrames,
+        mode: onionMode,
+        maxFrame,
+        exposureHold,
+        groundLock,
+        groundY,
+        autoSquashStretch,
+      }),
+    [
+      sortedKeyframes,
+      currentFrame,
+      onionEnabled,
+      onionPrevFrames,
+      onionNextFrames,
+      onionMode,
+      maxFrame,
+      exposureHold,
+      groundLock,
+      groundY,
+      autoSquashStretch,
+    ]
+  );
+  const ghostDirectionByFrame = useMemo(() => {
+    const map = new Map<number, 'prev' | 'next'>();
+    for (const g of onionGhosts) map.set(g.frame, g.direction);
+    return map;
+  }, [onionGhosts]);
 
   const commitPoseAtCurrentFrame = (
     nextPose: SkeletonPose,
@@ -519,7 +646,11 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
           keyframes,
           fps,
           exposureHold,
-          onionSkin: { enabled: onionEnabled, prevFrames: 1, nextFrames: 1 },
+          onionSkin: {
+            enabled: onionEnabled,
+            prevFrames: onionPrevFrames,
+            nextFrames: onionNextFrames,
+          },
           propAttachment: stickCfg.weaponOrProp || 'none',
           groundLock,
           groundY,
@@ -627,11 +758,14 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
           <button
             type="button"
             onClick={() => setOnionEnabled((v) => !v)}
+            aria-pressed={onionEnabled}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
               onionEnabled ? 'border-rose-500/50 bg-rose-500/10 text-rose-400 font-medium' : 'border-slate-300 dark:border-slate-700'
             }`}
+            title="Toggle Onion Skin transparent ghost poses for preceding and succeeding frames"
           >
-            <Layers className="w-3.5 h-3.5" /> Onion Skin
+            <Layers className="w-3.5 h-3.5" />
+            {onionEnabled ? `Onion Skin (${onionPrevFrames}/${onionNextFrames})` : 'Onion Skin: Off'}
           </button>
           <button
             type="button"
@@ -937,23 +1071,17 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
                 </g>
               )}
 
-              {/* Onion Skin: Previous Keyframe (Rose) & Next Keyframe (Cyan) */}
-              {onionEnabled && prevKeyframe && (
-                <StickmanSvgFigure
-                  pose={prevKeyframe.pose}
-                  character={previewChar}
-                  opacity={0.32}
-                  tintColor="#F43F5E"
-                />
-              )}
-              {onionEnabled && nextKeyframe && (
-                <StickmanSvgFigure
-                  pose={nextKeyframe.pose}
-                  character={previewChar}
-                  opacity={0.32}
-                  tintColor="#06B6D4"
-                />
-              )}
+              {/* Onion Skin: Multi-Frame Preceding (Rose) & Succeeding (Cyan) Transparent Ghost Poses */}
+              {onionEnabled &&
+                onionGhosts.map((ghost) => (
+                  <StickmanSvgFigure
+                    key={`onion-${ghost.direction}-${ghost.frame}`}
+                    pose={ghost.pose}
+                    character={previewChar}
+                    opacity={ghost.opacity}
+                    tintColor={ghost.tintColor}
+                  />
+                ))}
 
               {/* Active Pose Figure */}
               <g transform={`translate(${shakeOffsetX}, ${shakeOffsetY})`}>
@@ -1197,15 +1325,23 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
             </div>
           </div>
 
-          {/* Interactive Dope Sheet Timeline */}
+          {/* Interactive Zoomable Dope Sheet Timeline */}
           <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#111317] border border-slate-200 dark:border-slate-800 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold">Dope Sheet Timeline ({keyframes.length} Keyframes)</span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Dope Sheet Timeline</span>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                  {keyframes.length} keys · {formatTimelineTimecode(totalFrames, fps)} ({totalFrames}f) · View F
+                  {visibleTimelineWindow.startFrame}–F{visibleTimelineWindow.endFrame} (
+                  {visibleTimelineWindow.startSec.toFixed(1)}s–{visibleTimelineWindow.endSec.toFixed(1)}s)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => commitPoseAtCurrentFrame(sampled.pose)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/40 text-cyan-400 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/40 text-cyan-400 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3 h-3" /> {exactKeyframe ? 'Update Keyframe' : 'Add Keyframe'} (F{currentFrame})
                 </button>
@@ -1213,112 +1349,539 @@ export const AnimatorStageCanvas: React.FC<AnimatorStageCanvasProps> = ({
                   type="button"
                   disabled={!exactKeyframe || keyframes.length <= 1}
                   onClick={handleDeleteKeyframe}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/40 text-rose-400 disabled:opacity-40 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/40 text-rose-400 disabled:opacity-40 whitespace-nowrap shrink-0"
                 >
                   <Trash2 className="w-3 h-3" /> Delete Key
                 </button>
               </div>
             </div>
 
-            <div className="grid gap-1 overflow-x-auto pb-1" style={{ gridTemplateColumns: `repeat(${maxFrame + 1}, minmax(18px, 1fr))` }}>
-              {Array.from({ length: maxFrame + 1 }).map((_, f) => {
-                const kf = keyframes.find((k) => k.frame === f);
-                const isCurr = currentFrame === f;
-                return (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => { setPlaying(false); setCurrentFrame(f); }}
-                    title={kf ? `Frame ${f}: ${kf.note || kf.easing}` : `Frame ${f}`}
-                    className={`h-9 rounded flex flex-col items-center justify-center text-[9px] font-mono tabular-nums border transition-colors ${
-                      isCurr
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-bold'
-                        : kf
-                          ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-                          : 'border-slate-800 bg-[#181B22] text-slate-500 hover:border-slate-600'
-                    }`}
-                  >
-                    <span>{f}</span>
-                    <span className="leading-none">{kf ? '◆' : '·'}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Active Keyframe Properties (Easing, Squash/Stretch, Smear, Impact Burst, Shake) */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px]">
-              <label className="space-y-1">
-                <span className="text-slate-500 block">Easing Curve</span>
-                <select
-                  value={(exactKeyframe || sampled.activeKeyframe)?.easing || 'ease_in_out'}
-                  onChange={(e) => commitPoseAtCurrentFrame(sampled.pose, { easing: e.target.value as AnimationEasing })}
-                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
-                >
-                  <option value="linear">Linear</option>
-                  <option value="ease_in">Ease In (Slow Out)</option>
-                  <option value="ease_out">Ease Out (Slow In)</option>
-                  <option value="ease_in_out">Ease In &amp; Out</option>
-                  <option value="snappy_overshoot">Snappy Overshoot</option>
-                  <option value="hold">Step / Hold</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-slate-500 flex justify-between">
-                  <span>Squash / Stretch</span>
-                  <span className="font-mono tabular-nums">{(sampled.pose.stretchY ?? 1).toFixed(2)}x</span>
-                </span>
-                <input
-                  type="range"
-                  min={0.78}
-                  max={1.26}
-                  step={0.02}
-                  value={sampled.pose.stretchY ?? 1}
-                  onChange={(e) => {
-                    const st = Number(e.target.value);
-                    const sq = Number((2 - st).toFixed(2));
-                    commitPoseAtCurrentFrame({ ...sampled.pose, stretchY: st, squashX: sq });
-                  }}
-                  className="w-full accent-cyan-500"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-slate-500 flex justify-between">
-                  <span>Camera Shake</span>
-                  <span className="font-mono tabular-nums">{exactKeyframe?.cameraShake || 0}px</span>
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={10}
-                  step={1}
-                  value={exactKeyframe?.cameraShake || 0}
-                  onChange={(e) => commitPoseAtCurrentFrame(sampled.pose, { cameraShake: Number(e.target.value) })}
-                  className="w-full accent-cyan-500"
-                />
-              </label>
-
-              <div className="flex items-end gap-1.5 col-span-2">
+            {/* Multi-Second Choreography Span & Zoom Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 whitespace-nowrap">Span:</span>
                 <button
                   type="button"
-                  onClick={() => commitPoseAtCurrentFrame(sampled.pose, { smear: !exactKeyframe?.smear })}
-                  className={`flex-1 py-1.5 px-2 rounded border ${
-                    exactKeyframe?.smear ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 font-semibold' : 'border-slate-700 text-slate-400'
-                  }`}
+                  onClick={() => setTimelineDurationSec((s) => Math.max(2, s - 1))}
+                  disabled={timelineDurationSec <= 2}
+                  className="p-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 hover:border-cyan-500/50"
+                  title="Shorten Timeline Span (-1s)"
+                  aria-label="Shorten Timeline Span"
                 >
-                  Smear Trail
+                  <Minus className="w-3 h-3" />
                 </button>
+                <span className="font-mono tabular-nums px-1.5 text-slate-300">{timelineDurationSec}s</span>
                 <button
                   type="button"
-                  onClick={() => commitPoseAtCurrentFrame(sampled.pose, { impactBurst: !exactKeyframe?.impactBurst })}
-                  className={`flex-1 py-1.5 px-2 rounded border ${
-                    exactKeyframe?.impactBurst ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold' : 'border-slate-700 text-slate-400'
-                  }`}
+                  onClick={() => setTimelineDurationSec((s) => Math.min(30, s + 1))}
+                  disabled={timelineDurationSec >= 30}
+                  className="p-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 hover:border-cyan-500/50"
+                  title="Extend Timeline Span (+1s for multi-second choreography)"
+                  aria-label="Extend Timeline Span"
                 >
-                  Impact Flash
+                  <Plus className="w-3 h-3" />
                 </button>
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-500 whitespace-nowrap">Zoom:</span>
+                <button
+                  type="button"
+                  onClick={() => applyTimelineZoom(stepTimelineZoom(timelineFramePx, 'out'))}
+                  disabled={timelineFramePx <= MIN_TIMELINE_FRAME_PX}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 hover:border-cyan-500/50 whitespace-nowrap shrink-0"
+                  title="Zoom Out Timeline (see more seconds)"
+                  aria-label="Timeline Zoom Out"
+                >
+                  <ZoomOut className="w-3 h-3" /> Out
+                </button>
+                <input
+                  type="range"
+                  min={MIN_TIMELINE_FRAME_PX}
+                  max={MAX_TIMELINE_FRAME_PX}
+                  step={1}
+                  value={timelineFramePx}
+                  onChange={(e) => applyTimelineZoom(Number(e.target.value))}
+                  aria-label="Timeline Zoom Scale"
+                  className="w-24 accent-cyan-500"
+                />
+                <span className="font-mono tabular-nums text-slate-300 w-10 text-right">
+                  {computeTimelineZoomPercent(timelineFramePx)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => applyTimelineZoom(stepTimelineZoom(timelineFramePx, 'in'))}
+                  disabled={timelineFramePx >= MAX_TIMELINE_FRAME_PX}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40 hover:border-cyan-500/50 whitespace-nowrap shrink-0"
+                  title="Zoom In Timeline (precise frame adjustment)"
+                  aria-label="Timeline Zoom In"
+                >
+                  <ZoomIn className="w-3 h-3" /> In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyTimelineZoom(DEFAULT_TIMELINE_FRAME_PX)}
+                  className={`px-2 py-1 rounded border font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                    timelineFramePx === DEFAULT_TIMELINE_FRAME_PX
+                      ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Reset Timeline Zoom to 100% (24px/frame)"
+                >
+                  100%
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyTimelineZoom(computeFitTimelineFramePx(timelineViewportWidth, totalFrames), 0)
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200 whitespace-nowrap shrink-0"
+                  title="Fit Entire Timeline Into View"
+                >
+                  <Maximize2 className="w-3 h-3" /> Fit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => centerTimelineOnFrame(currentFrame)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-400 hover:text-amber-300 whitespace-nowrap shrink-0"
+                  title="Center Timeline on Current Playhead Frame"
+                >
+                  <Crosshair className="w-3 h-3" /> Focus F{currentFrame}
+                </button>
+              </div>
+            </div>
+
+            {/* Onion Skin Overlay Toggle & Ghost Frame Depth Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={onionEnabled}
+                  aria-label="Onion Skin Overlay Toggle"
+                  onClick={() => setOnionEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-medium whitespace-nowrap ${
+                    onionEnabled
+                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  {onionEnabled ? 'Onion Skin Overlay: On' : 'Onion Skin Overlay: Off'}
+                </button>
+                <div className="inline-flex items-center rounded border border-slate-300 dark:border-slate-700 overflow-hidden">
+                  {(['keyframes', 'frames'] as const).map((modeOpt) => (
+                    <button
+                      key={modeOpt}
+                      type="button"
+                      disabled={!onionEnabled}
+                      onClick={() => setOnionMode(modeOpt)}
+                      className={`px-2 py-1 capitalize whitespace-nowrap disabled:opacity-40 ${
+                        onionMode === modeOpt
+                          ? 'bg-slate-800 text-cyan-300 font-semibold'
+                          : 'text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {modeOpt === 'keyframes' ? 'Key Poses' : 'Step Frames'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1">
+                  <span className="text-rose-400 font-medium whitespace-nowrap">Prev Ghost:</span>
+                  {[0, 1, 2, 3].map((cnt) => (
+                    <button
+                      key={`prev-ghost-${cnt}`}
+                      type="button"
+                      disabled={!onionEnabled}
+                      onClick={() => setOnionPrevFrames(cnt)}
+                      aria-pressed={onionPrevFrames === cnt}
+                      className={`px-1.5 py-0.5 rounded border font-mono tabular-nums disabled:opacity-40 ${
+                        onionPrevFrames === cnt && onionEnabled
+                          ? 'border-rose-500/60 bg-rose-500/20 text-rose-300 font-semibold'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {cnt}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-cyan-400 font-medium whitespace-nowrap">Next Ghost:</span>
+                  {[0, 1, 2, 3].map((cnt) => (
+                    <button
+                      key={`next-ghost-${cnt}`}
+                      type="button"
+                      disabled={!onionEnabled}
+                      onClick={() => setOnionNextFrames(cnt)}
+                      aria-pressed={onionNextFrames === cnt}
+                      className={`px-1.5 py-0.5 rounded border font-mono tabular-nums disabled:opacity-40 ${
+                        onionNextFrames === cnt && onionEnabled
+                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300 font-semibold'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {cnt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Scrollable Timecode Ruler + Zoomed Frame Track */}
+            <div
+              ref={timelineViewportRef}
+              onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
+              onWheel={(e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey) {
+                  e.preventDefault();
+                  const dir = e.deltaY < 0 ? 'in' : 'out';
+                  applyTimelineZoom(stepTimelineZoom(timelineFramePx, dir));
+                }
+              }}
+              className="overflow-x-auto pb-1.5 rounded border border-slate-200 dark:border-slate-800 bg-[#0B1220]"
+            >
+              <div style={{ width: `${totalTimelineWidthPx}px`, minWidth: '100%' }}>
+                {/* Row 1: Dynamic Timecode & Second Boundary Ruler */}
+                <div
+                  className="relative h-6 border-b border-slate-800 bg-[#090E1A] cursor-pointer select-none"
+                  onClick={(ev) => {
+                    const rect = ev.currentTarget.getBoundingClientRect();
+                    const x = ev.clientX - rect.left;
+                    const clickedFrame = Math.max(0, Math.min(maxFrame, Math.floor(x / timelineFramePx)));
+                    setPlaying(false);
+                    setCurrentFrame(clickedFrame);
+                  }}
+                  title="Click ruler to scrub playhead · Hold Ctrl/Alt + Wheel to zoom"
+                >
+                  {timelineRulerTicks.map((tick) => (
+                    <div
+                      key={`ruler-${tick.frame}`}
+                      style={{ left: `${tick.frame * timelineFramePx}px` }}
+                      className="absolute top-0 bottom-0 flex items-center pointer-events-none"
+                    >
+                      <div
+                        className={`w-px ${
+                          tick.isMajorSecond ? 'h-full bg-cyan-500/50' : 'h-2.5 self-end bg-slate-700'
+                        }`}
+                      />
+                      <span
+                        className={`ml-1 text-[9px] font-mono tabular-nums whitespace-nowrap ${
+                          tick.isMajorSecond ? 'text-cyan-300 font-semibold' : 'text-slate-500'
+                        }`}
+                      >
+                        {tick.label}
+                      </span>
+                    </div>
+                  ))}
+                  {/* Playhead Top Marker */}
+                  <div
+                    style={{ left: `${currentFrame * timelineFramePx + timelineFramePx / 2}px` }}
+                    className="absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-amber-400 pointer-events-none"
+                  />
+                </div>
+
+                {/* Row 2: Zoomable Frame Cells */}
+                <div className="flex">
+                  {Array.from({ length: totalFrames }).map((_, f) => {
+                    const kf = keyframes.find((k) => k.frame === f);
+                    const isCurr = currentFrame === f;
+                    const ghostDir = ghostDirectionByFrame.get(f) || null;
+                    const isSecondStart = f % fps === 0;
+                    const showCompactLabel =
+                      timelineFramePx >= 20 || isCurr || Boolean(kf) || isSecondStart;
+                    return (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          setPlaying(false);
+                          setCurrentFrame(f);
+                        }}
+                        style={{ width: `${timelineFramePx}px`, flex: `0 0 ${timelineFramePx}px` }}
+                        title={
+                          kf
+                            ? `Frame ${f} (${formatTimelineTimecode(f, fps)}): ${kf.note || kf.easing}`
+                            : ghostDir
+                              ? `Frame ${f} (${formatTimelineTimecode(f, fps)}) · Onion ${ghostDir === 'prev' ? 'Preceding' : 'Succeeding'} Ghost`
+                              : `Frame ${f} (${formatTimelineTimecode(f, fps)})`
+                        }
+                        className={`relative h-10 flex flex-col items-center justify-center text-[9px] font-mono tabular-nums border-r transition-colors ${
+                          isSecondStart ? 'border-l border-l-cyan-500/35' : ''
+                        } ${
+                          isCurr
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-bold'
+                            : kf
+                              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                              : ghostDir === 'prev'
+                                ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                                : ghostDir === 'next'
+                                  ? 'border-cyan-500/25 bg-cyan-500/10 text-cyan-300'
+                                  : 'border-slate-800/80 bg-[#141821] text-slate-500 hover:bg-[#1B2130]'
+                        }`}
+                      >
+                        {kf && (kf.impactBurst || kf.smear) && (
+                          <span
+                            className={`absolute top-0.5 inset-x-1 h-0.5 rounded-full ${
+                              kf.impactBurst ? 'bg-rose-400' : 'bg-sky-400'
+                            }`}
+                          />
+                        )}
+                        <span className="leading-none">
+                          {showCompactLabel ? f : ''}
+                        </span>
+                        <span className="leading-none mt-0.5">
+                          {kf ? '◆' : timelineFramePx >= 14 ? '·' : ''}
+                        </span>
+                        {ghostDir && !isCurr && (
+                          <span
+                            className={`absolute bottom-0.5 inset-x-1 h-0.5 rounded-full ${
+                              ghostDir === 'prev' ? 'bg-rose-400/80' : 'bg-cyan-400/80'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Multi-Second Choreography Overview Minimap (active when zoomed wider than viewport) */}
+            {totalTimelineWidthPx > timelineViewportWidth + 4 && (
+              <div
+                className="relative h-5 rounded bg-[#090E1A] border border-slate-800 cursor-pointer overflow-hidden"
+                title="Timeline Overview Map — click to pan zoomed window"
+                onClick={(ev) => {
+                  const el = timelineViewportRef.current;
+                  if (!el) return;
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+                  const targetFrame = Math.round(ratio * maxFrame);
+                  centerTimelineOnFrame(targetFrame);
+                }}
+              >
+                {sortedKeyframes.map((kf) => (
+                  <div
+                    key={`minimap-kf-${kf.frame}`}
+                    style={{ left: `${(kf.frame / Math.max(1, maxFrame)) * 100}%` }}
+                    className="absolute top-1 bottom-1 w-0.5 bg-cyan-400/75 pointer-events-none"
+                  />
+                ))}
+                <div
+                  style={{ left: `${(currentFrame / Math.max(1, maxFrame)) * 100}%` }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-amber-400 pointer-events-none"
+                />
+                <div
+                  style={{
+                    left: `${(timelineScrollLeft / Math.max(1, totalTimelineWidthPx)) * 100}%`,
+                    width: `${Math.min(100, (timelineViewportWidth / Math.max(1, totalTimelineWidthPx)) * 100)}%`,
+                  }}
+                  className="absolute top-0 bottom-0 bg-cyan-500/15 border border-cyan-400/60 rounded-sm pointer-events-none"
+                />
+              </div>
+            )}
+
+            {/* Active Keyframe Properties (Squash/Stretch, Shake, Smear, Impact Flash + Easing Curve Selector) */}
+            <div className="space-y-3 pt-2.5 border-t border-slate-200 dark:border-slate-800 text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <label className="space-y-1">
+                  <span className="text-slate-500 flex justify-between">
+                    <span>Squash / Stretch</span>
+                    <span className="font-mono tabular-nums">{(sampled.pose.stretchY ?? 1).toFixed(2)}x</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.78}
+                    max={1.26}
+                    step={0.02}
+                    value={sampled.pose.stretchY ?? 1}
+                    onChange={(e) => {
+                      const st = Number(e.target.value);
+                      const sq = Number((2 - st).toFixed(2));
+                      commitPoseAtCurrentFrame({ ...sampled.pose, stretchY: st, squashX: sq });
+                    }}
+                    className="w-full accent-cyan-500"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-500 flex justify-between">
+                    <span>Camera Shake</span>
+                    <span className="font-mono tabular-nums">{exactKeyframe?.cameraShake || 0}px</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={1}
+                    value={exactKeyframe?.cameraShake || 0}
+                    onChange={(e) => commitPoseAtCurrentFrame(sampled.pose, { cameraShake: Number(e.target.value) })}
+                    className="w-full accent-cyan-500"
+                  />
+                </label>
+
+                <div className="flex items-end gap-1.5 col-span-2">
+                  <button
+                    type="button"
+                    onClick={() => commitPoseAtCurrentFrame(sampled.pose, { smear: !exactKeyframe?.smear })}
+                    className={`flex-1 py-1.5 px-2 rounded border whitespace-nowrap ${
+                      exactKeyframe?.smear ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 font-semibold' : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Smear Trail
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => commitPoseAtCurrentFrame(sampled.pose, { impactBurst: !exactKeyframe?.impactBurst })}
+                    className={`flex-1 py-1.5 px-2 rounded border whitespace-nowrap ${
+                      exactKeyframe?.impactBurst ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold' : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Impact Flash
+                  </button>
+                </div>
+              </div>
+
+              {/* Visual Easing Curve Selector (Linear, Ease-In-Out, Bounce, Anticipation + Secondary) */}
+              {(() => {
+                const activeEasing: AnimationEasing =
+                  (exactKeyframe || sampled.activeKeyframe)?.easing || 'ease_in_out';
+                const activeOption =
+                  EASING_CURVE_OPTIONS.find((o) => o.id === activeEasing) || EASING_CURVE_OPTIONS[1];
+                const featuredOptions = EASING_CURVE_OPTIONS.filter((o) => o.featured);
+                const secondaryOptions = EASING_CURVE_OPTIONS.filter((o) => !o.featured);
+
+                const selectEasing = (nextEasing: AnimationEasing) => {
+                  setPlaying(false);
+                  commitPoseAtCurrentFrame(sampled.pose, { easing: nextEasing });
+                };
+
+                const toPreviewPolyline = (id: AnimationEasing) => {
+                  const pts = sampleEasingCurvePoints(id, 24);
+                  // Map t in [0..1] -> x in [4..60], value in [-0.2..1.15] -> y in [28..4]
+                  return pts
+                    .map((p) => {
+                      const px = 4 + p.t * 56;
+                      const py = 24 - p.value * 16;
+                      return `${px.toFixed(1)},${Math.max(2, Math.min(30, py)).toFixed(1)}`;
+                    })
+                    .join(' ');
+                };
+
+                return (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-xs">Easing Curve Selector</span>
+                        <span className="font-mono tabular-nums text-slate-500">
+                          Key F{currentFrame} · <span className="text-cyan-400">{activeOption.label}</span> · {activeOption.description}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlaying(false);
+                          setKeyframes((prev) => prev.map((k) => ({ ...k, easing: activeEasing })));
+                          setNotice(`Applied ${activeOption.label} easing across all ${keyframes.length} keyframes.`);
+                        }}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 whitespace-nowrap shrink-0"
+                        title="Apply selected easing curve to all keyframes in this scene"
+                      >
+                        Apply to All Keys
+                      </button>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="Primary Easing Curves"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                    >
+                      {featuredOptions.map((opt) => {
+                        const selected = activeEasing === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => selectEasing(opt.id)}
+                            className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors ${
+                              selected
+                                ? 'border-cyan-500 bg-cyan-500/15 text-slate-900 dark:text-cyan-200'
+                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1220] text-slate-600 dark:text-slate-300 hover:border-cyan-500/40'
+                            }`}
+                            title={opt.description}
+                          >
+                            <svg
+                              viewBox="0 0 64 32"
+                              className="w-14 h-7 shrink-0 rounded bg-[#090E1A] border border-slate-800"
+                              aria-hidden="true"
+                            >
+                              <line x1="4" y1="24" x2="60" y2="24" stroke="#1E293B" strokeWidth="1" />
+                              <line x1="4" y1="8" x2="60" y2="8" stroke="#1E293B" strokeWidth="1" strokeDasharray="2 2" />
+                              <polyline
+                                fill="none"
+                                stroke={selected ? '#22D3EE' : '#94A3B8'}
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                points={toPreviewPolyline(opt.id)}
+                              />
+                            </svg>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[11px] whitespace-nowrap truncate">
+                                {opt.label}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">{opt.description}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-slate-500 mr-1">More curves:</span>
+                        {secondaryOptions.map((opt) => {
+                          const selected = activeEasing === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => selectEasing(opt.id)}
+                              className={`px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap transition-colors ${
+                                selected
+                                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-300 font-semibold'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                              }`}
+                              title={opt.description}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <select
+                        aria-label="Easing Curve"
+                        value={activeEasing}
+                        onChange={(e) => selectEasing(e.target.value as AnimationEasing)}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-transparent text-[11px]"
+                      >
+                        {EASING_CURVE_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

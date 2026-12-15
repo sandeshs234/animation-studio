@@ -26,6 +26,7 @@ import {
 } from '../types/workstation';
 import { PuppetPreview } from './PuppetPreview';
 import { AnimatorStageCanvas } from './AnimatorStageCanvas';
+import { LiveTranslationPanel } from './LiveTranslationPanel';
 
 interface AnimationWorkspaceProps {
   characters: CharacterRig[];
@@ -864,6 +865,21 @@ export const VoiceAudioStudioView: React.FC<VoiceAudioStudioProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Real-Time Live Speech-to-Speech Translation */}
+      <LiveTranslationPanel
+        onSendTranslatedText={(translatedText, langCode) => {
+          setText(translatedText);
+          if (langCode === 'ne') {
+            const neVoice = voices.find((v) => v.language === 'nepali');
+            if (neVoice) setSelectedVoice(neVoice);
+          } else if (langCode === 'en') {
+            const enVoice = voices.find((v) => v.language === 'english');
+            if (enVoice) setSelectedVoice(enVoice);
+          }
+          setAudioNotice(`Loaded translated ${langCode.toUpperCase()} speech into Voiceover TTS Studio.`);
+        }}
+      />
 
       {/* Organized Local Sound Effects & Ambience Library + Online Audio Discovery */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] p-5 space-y-4">
