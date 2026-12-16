@@ -42,6 +42,8 @@ import {
   StoryAssetPackResult,
   StudioProject,
   StudioScene,
+  VIDEO_EXPORT_PRESETS,
+  VideoExportPresetId,
   VoiceProfile,
 } from '../types/workstation';
 import { PuppetPreview } from './PuppetPreview';
@@ -80,6 +82,7 @@ interface VideoStudioViewProps {
     episodeNumber?: number;
     language: 'nepali' | 'english' | 'bilingual';
     aspectRatio: '9:16' | '16:9' | 'both';
+    exportFormatPreset?: VideoExportPresetId;
     targetDurationSec: number;
     animationStyle: string;
     storyInput: string;
@@ -87,7 +90,11 @@ interface VideoStudioViewProps {
     characterIds: string[];
     assetIds?: string[];
   }) => Promise<StudioProject>;
-  onRenderMp4: (projectId: string, watermark?: BrandWatermarkConfig) => Promise<StudioProject>;
+  onRenderMp4: (
+    projectId: string,
+    watermark?: BrandWatermarkConfig,
+    exportFormatPreset?: VideoExportPresetId
+  ) => Promise<StudioProject>;
   onRefresh?: () => Promise<void>;
 }
 
@@ -134,6 +141,14 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [storyInput, setStoryInput] = useState('');
   const [language, setLanguage] = useState<'nepali' | 'english' | 'bilingual'>('bilingual');
   const [aspectRatio, setAspectRatio] = useState<'9:16' | '16:9' | 'both'>('16:9');
+  const [createExportPreset, setCreateExportPreset] = useState<VideoExportPresetId>('standard_hd');
+  const [exportFormatPreset, setExportFormatPreset] = useState<VideoExportPresetId>(() => {
+    const initial = projects.find((p) => p.id === activeProjectId) || projects[0];
+    if (initial?.exportFormatPreset) return initial.exportFormatPreset;
+    if (initial?.aspectRatio === '9:16') return 'social_reels_9x16';
+    if (initial?.aspectRatio === 'both') return 'dual_master';
+    return 'standard_hd';
+  });
   const [targetDurationSec, setTargetDurationSec] = useState(20);
   const [animationStyle, setAnimationStyle] = useState('2D Reusable Puppet Rig');
   const [stageMode, setStageMode] = useState<'preview' | 'keyframe_editor'>('preview');
@@ -192,14 +207,40 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       const target = projects.find((p) => p.id === activeProjectId);
       if (target) {
         setActiveProject(target);
+        setExportFormatPreset(
+          target.exportFormatPreset ||
+            (target.aspectRatio === '9:16'
+              ? 'social_reels_9x16'
+              : target.aspectRatio === 'both'
+                ? 'dual_master'
+                : 'standard_hd')
+        );
         return;
       }
     }
     if (activeProject) {
       const latest = projects.find((p) => p.id === activeProject.id);
-      if (latest) setActiveProject(latest);
+      if (latest) {
+        setActiveProject(latest);
+        setExportFormatPreset(
+          latest.exportFormatPreset ||
+            (latest.aspectRatio === '9:16'
+              ? 'social_reels_9x16'
+              : latest.aspectRatio === 'both'
+                ? 'dual_master'
+                : 'standard_hd')
+        );
+      }
     } else if (projects[0]) {
       setActiveProject(projects[0]);
+      setExportFormatPreset(
+        projects[0].exportFormatPreset ||
+          (projects[0].aspectRatio === '9:16'
+            ? 'social_reels_9x16'
+            : projects[0].aspectRatio === 'both'
+              ? 'dual_master'
+              : 'standard_hd')
+      );
     }
   }, [projects, activeProject, activeProjectId]);
 
@@ -225,6 +266,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         episodeNumber,
         language,
         aspectRatio,
+        exportFormatPreset: createExportPreset,
         targetDurationSec,
         animationStyle,
         storyInput,
@@ -514,18 +556,23 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     );
   };
 
-  const handleRender = async (overrideWatermark?: BrandWatermarkConfig) => {
+  const handleRender = async (
+    overrideWatermark?: BrandWatermarkConfig,
+    overridePreset?: VideoExportPresetId
+  ) => {
     if (!activeProject) return;
     setRendering(true);
     setRenderError(null);
     try {
       const wm = overrideWatermark ?? activeProject.watermark ?? defaultWatermark;
-      const updated = await onRenderMp4(activeProject.id, wm);
+      const chosenPreset = overridePreset ?? exportFormatPreset;
+      const presetSpec = VIDEO_EXPORT_PRESETS.find((p) => p.id === chosenPreset);
+      const updated = await onRenderMp4(activeProject.id, wm, chosenPreset);
       setActiveProject(updated);
       setStatusNotice(
         wm?.enabled
-          ? `Rendered MP4 via FFmpeg with brand watermark (${Math.round((wm.opacity ?? 0.72) * 100)}% opacity).`
-          : 'Rendered real MP4 via FFmpeg.'
+          ? `Rendered ${presetSpec?.label || 'MP4'} via FFmpeg with brand watermark (${Math.round((wm.opacity ?? 0.72) * 100)}% opacity).`
+          : `Rendered ${presetSpec?.label || 'real MP4'} via FFmpeg.`
       );
     } catch (err) {
       setRenderError(err instanceof Error ? err.message : 'FFmpeg render failed');
@@ -621,16 +668,28 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               </div>
 
               <div>
-                <label className="block mb-1 text-slate-500">Output Format</label>
+                <label className="block mb-1 text-slate-500">Export Format Preset</label>
                 <select
-                  value={aspectRatio}
-                  onChange={(e) => setAspectRatio(e.target.value as typeof aspectRatio)}
+                  value={createExportPreset}
+                  onChange={(e) => {
+                    const nextId = e.target.value as VideoExportPresetId;
+                    setCreateExportPreset(nextId);
+                    const spec = VIDEO_EXPORT_PRESETS.find((p) => p.id === nextId);
+                    if (spec && spec.id !== 'preview_fast') {
+                      setAspectRatio(spec.aspectRatio);
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
                 >
-                  <option value="16:9">16:9 Landscape (1080p target)</option>
-                  <option value="9:16">9:16 Vertical Shorts / Reels</option>
-                  <option value="both">Both 9:16 &amp; 16:9</option>
+                  {VIDEO_EXPORT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
                 </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {VIDEO_EXPORT_PRESETS.find((p) => p.id === createExportPreset)?.description}
+                </p>
               </div>
 
               <div>
@@ -803,6 +862,30 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           >
             <Mic className="w-3.5 h-3.5" /> {autoCasting ? 'Casting...' : 'Auto-Cast Nepali Voices'}
           </button>
+          <select
+            aria-label="Export format preset"
+            value={exportFormatPreset}
+            onChange={(e) => {
+              const nextPreset = e.target.value as VideoExportPresetId;
+              setExportFormatPreset(nextPreset);
+              if (activeProject) {
+                const spec = VIDEO_EXPORT_PRESETS.find((p) => p.id === nextPreset);
+                setActiveProject({
+                  ...activeProject,
+                  exportFormatPreset: nextPreset,
+                  aspectRatio:
+                    spec && spec.id !== 'preview_fast' ? spec.aspectRatio : activeProject.aspectRatio,
+                });
+              }
+            }}
+            className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+          >
+            {VIDEO_EXPORT_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
           <button
             onClick={() => void handleRender()}
             disabled={rendering}
@@ -1073,9 +1156,16 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                   </div>
                   <div className={`grid gap-2 ${activeProject.outputVideoVerticalUrl ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
                     <div>
-                      {activeProject.outputVideoVerticalUrl && (
+                      {activeProject.outputVideoVerticalUrl ? (
                         <div className="text-[11px] text-slate-500 mb-1">16:9 Landscape Master</div>
-                      )}
+                      ) : activeProject.exportFormatPreset === 'social_reels_9x16' ||
+                        activeProject.aspectRatio === '9:16' ? (
+                        <div className="text-[11px] text-slate-500 mb-1">
+                          {activeProject.exportFormatPreset === 'social_reels_9x16'
+                            ? 'Social Media Vertical 9:16 Reels (1080×1920 · +faststart)'
+                            : '9:16 Vertical Portrait'}
+                        </div>
+                      ) : null}
                       <video
                         key={activeProject.outputVideoUrl}
                         src={activeProject.outputVideoUrl}
@@ -1892,6 +1982,61 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111317] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-semibold">Video Renderer Export Format Preset</h4>
+                <p className="text-[11px] text-slate-500">
+                  Choose resolution, aspect framing, subtitle safe-zone clearance, AAC audio bitrate, and +faststart MP4 streaming flags.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRender(undefined, exportFormatPreset)}
+                disabled={rendering}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg ws-accent-bg text-slate-950"
+              >
+                <Video className="w-3.5 h-3.5" />
+                {rendering ? 'Rendering Preset...' : 'Render Selected Preset'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {VIDEO_EXPORT_PRESETS.map((preset) => {
+                const selected = exportFormatPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setExportFormatPreset(preset.id);
+                      if (activeProject) {
+                        setActiveProject({
+                          ...activeProject,
+                          exportFormatPreset: preset.id,
+                          aspectRatio:
+                            preset.id !== 'preview_fast' ? preset.aspectRatio : activeProject.aspectRatio,
+                        });
+                      }
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors ${
+                      selected
+                        ? 'ws-accent-border ws-accent-soft'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181B22] hover:border-slate-400 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="font-semibold text-xs">{preset.label}</div>
+                    <div className="mt-1 font-mono tabular-nums text-[11px] text-slate-500">
+                      {preset.aspectRatio} · {preset.width}×{preset.height} · {preset.audioBitrate} AAC
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                      {preset.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <WatermarkSettingsPanel

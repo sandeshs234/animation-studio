@@ -6,8 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createWorkstationApp } from '../server/app.js';
+import { probeVideoFile } from '../server/director/renderer-qc.js';
 import { parseLiveTranslationParams } from '../server/live-translate.js';
 import { buildPortableRelease } from '../server/portable-builder.js';
+import { VIDEO_EXPORT_PRESETS } from '../src/types/workstation.js';
 import {
   renderStudioBadgePng,
   sanitizeWatermarkConfig,
@@ -2287,6 +2289,58 @@ describe('Backend API, SQLite Persistence, Video Studio, and Release Packaging',
     expect(brainStatus.recommendedModels.length).toBeGreaterThanOrEqual(1);
     expect(brainStatus.protectedPaths).toContain('D:\\video agent');
   });
+
+  it('supports the Social Media Vertical 9:16 Reels export format preset (1080x1920, safe-zone captions, 192k AAC, +faststart)', async () => {
+    const reelsSpec = VIDEO_EXPORT_PRESETS.find((p) => p.id === 'social_reels_9x16');
+    expect(reelsSpec).toBeDefined();
+    expect(reelsSpec?.aspectRatio).toBe('9:16');
+    expect(reelsSpec?.width).toBe(1080);
+    expect(reelsSpec?.height).toBe(1920);
+    expect(reelsSpec?.audioBitrate).toBe('192k');
+    expect(reelsSpec?.subtitleMarginV).toBeGreaterThanOrEqual(96);
+    expect(reelsSpec?.faststart).toBe(true);
+
+    const planRes = await fetch(`${baseUrl}/api/studio/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Himalayan Firefly Reel',
+        language: 'bilingual',
+        exportFormatPreset: 'social_reels_9x16',
+        targetDurationSec: 8,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const planJson = await planRes.json();
+    expect(planJson.project.exportFormatPreset).toBe('social_reels_9x16');
+    expect(planJson.project.aspectRatio).toBe('9:16');
+
+    const renderRes = await fetch(`${baseUrl}/api/studio/projects/${planJson.project.id}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exportFormatPreset: 'social_reels_9x16' }),
+    });
+    expect(renderRes.status).toBe(200);
+    const rendered = await renderRes.json();
+    expect(rendered.project.exportFormatPreset).toBe('social_reels_9x16');
+    expect(rendered.project.aspectRatio).toBe('9:16');
+    expect(rendered.project.outputVideoUrl).toContain('_reels_9x16.mp4');
+    expect(rendered.project.outputVideoVerticalUrl).toBeNull();
+    expect(fs.existsSync(rendered.project.outputVideoPath)).toBe(true);
+
+    const probe = await probeVideoFile(rendered.project.outputVideoPath);
+    expect(probe).not.toBeNull();
+    expect(probe?.width).toBe(1080);
+    expect(probe?.height).toBe(1920);
+    expect(probe?.videoCodec).toBe('h264');
+    expect(probe?.audioCodec).toBe('aac');
+    expect(probe?.durationSec).toBeGreaterThanOrEqual(3);
+
+    const videoHttpRes = await fetch(`${baseUrl}${rendered.project.outputVideoUrl}`);
+    expect(videoHttpRes.status).toBe(200);
+    const buf = await videoHttpRes.arrayBuffer();
+    expect(buf.byteLength).toBeGreaterThan(2000);
+  }, 45000);
 });
 
 

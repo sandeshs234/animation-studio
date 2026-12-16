@@ -17,6 +17,8 @@ import {
   StudioScene,
   SubtitleCue,
   TaskRoutingRule,
+  VIDEO_EXPORT_PRESETS,
+  VideoExportPresetId,
   VoiceProfile,
 } from '../src/types/workstation.js';
 import { detectBinary } from './hardware.js';
@@ -1282,6 +1284,9 @@ async function runFfmpegRenderPass(params: {
   bgmWavPath: string;
   srtPath: string;
   burnSubtitles: boolean;
+  subtitleMarginV?: number;
+  audioBitrate?: string;
+  faststart?: boolean;
   watermark?: { imagePath: string; config: BrandWatermarkConfig } | null;
 }): Promise<void> {
   const fps = 10;
@@ -1295,10 +1300,12 @@ async function runFfmpegRenderPass(params: {
   const mix = params.project.audioMix || { dialoguePct: 85, ambiencePct: 35, musicPct: 25 };
   const dlgVol = Math.max(0.2, Math.min(1.5, mix.dialoguePct / 85));
   const bgmVol = Math.max(0.05, Math.min(0.9, (mix.ambiencePct + mix.musicPct) / 220));
+  const marginV = params.subtitleMarginV ?? 22;
+  const audioBitrate = params.audioBitrate ?? '128k';
 
   const escapedSrt = params.srtPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
   const vf = params.burnSubtitles
-    ? `scale=${params.outWidth}:${params.outHeight}:flags=lanczos,subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H0010141E,Outline=1,MarginV=22'`
+    ? `scale=${params.outWidth}:${params.outHeight}:flags=lanczos,subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H0010141E,Outline=1,MarginV=${marginV}'`
     : `scale=${params.outWidth}:${params.outHeight}:flags=lanczos`;
 
   const videoGraph = params.watermark
@@ -1328,7 +1335,8 @@ async function runFfmpegRenderPass(params: {
       '-preset', 'ultrafast',
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
-      '-b:a', '128k',
+      '-b:a', audioBitrate,
+      ...(params.faststart ? ['-movflags', '+faststart'] : []),
       '-shortest',
       params.outFilePath,
     ];
@@ -1382,12 +1390,14 @@ export async function renderProjectWithFfmpeg(params: {
   voices?: VoiceProfile[];
   characters?: CharacterRig[];
   watermark?: BrandWatermarkConfig;
+  exportFormatPreset?: VideoExportPresetId;
 }): Promise<{
   filePath: string;
   filename: string;
   sizeBytes: number;
   verticalFilePath?: string;
   verticalFilename?: string;
+  exportFormatPreset?: VideoExportPresetId;
 }> {
   fs.mkdirSync(params.outputDir, { recursive: true });
   const tmpDir = path.join(params.outputDir, 'audio_tmp');
@@ -1406,7 +1416,15 @@ export async function renderProjectWithFfmpeg(params: {
   fs.writeFileSync(srtPath, exportProjectSrt(params.project, params.project.language === 'english' ? 'english' : 'bilingual'), 'utf8');
   const watermarkAsset = materializeWatermarkImage(params.watermark || params.project.watermark, tmpDir, safeSlug);
 
-  const renderVariant = async (w: number, h: number, tag: string) => {
+  const presetId = params.exportFormatPreset || params.project.exportFormatPreset;
+  const presetSpec = presetId ? VIDEO_EXPORT_PRESETS.find((p) => p.id === presetId) : undefined;
+
+  const renderVariant = async (
+    w: number,
+    h: number,
+    tag: string,
+    opts?: { subtitleMarginV?: number; audioBitrate?: string; faststart?: boolean }
+  ) => {
     const filename = `${safeSlug}_${tag}.mp4`;
     const filePath = path.join(params.outputDir, filename);
     try {
@@ -1420,6 +1438,9 @@ export async function renderProjectWithFfmpeg(params: {
         bgmWavPath: bgmPath,
         srtPath,
         burnSubtitles: true,
+        subtitleMarginV: opts?.subtitleMarginV,
+        audioBitrate: opts?.audioBitrate,
+        faststart: opts?.faststart,
         watermark: watermarkAsset,
       });
     } catch {
@@ -1433,33 +1454,73 @@ export async function renderProjectWithFfmpeg(params: {
         bgmWavPath: bgmPath,
         srtPath,
         burnSubtitles: false,
+        subtitleMarginV: opts?.subtitleMarginV,
+        audioBitrate: opts?.audioBitrate,
+        faststart: opts?.faststart,
         watermark: watermarkAsset,
       });
     }
     return { filename, filePath };
   };
 
-  if (params.project.aspectRatio === '9:16') {
-    const vert = await renderVariant(720, 1280, '9x16');
-    const stats = fs.statSync(vert.filePath);
-    return { filePath: vert.filePath, filename: vert.filename, sizeBytes: stats.size };
+  if (presetSpec?.id === 'social_reels_9x16') {
+    const reels = await renderVariant(presetSpec.width, presetSpec.height, 'reels_9x16', {
+      subtitleMarginV: presetSpec.subtitleMarginV,
+      audioBitrate: presetSpec.audioBitrate,
+      faststart: presetSpec.faststart,
+    });
+    const stats = fs.statSync(reels.filePath);
+    return {
+      filePath: reels.filePath,
+      filename: reels.filename,
+      sizeBytes: stats.size,
+      exportFormatPreset: 'social_reels_9x16',
+    };
   }
 
-  const landscape = await renderVariant(1280, 720, '16x9');
+  if (presetSpec?.id === 'preview_fast') {
+    const isVert = params.project.aspectRatio === '9:16';
+    const preview = await renderVariant(isVert ? 480 : 854, isVert ? 854 : 480, 'preview_480p', {
+      subtitleMarginV: presetSpec.subtitleMarginV,
+      audioBitrate: presetSpec.audioBitrate,
+      faststart: presetSpec.faststart,
+    });
+    const stats = fs.statSync(preview.filePath);
+    return { filePath: preview.filePath, filename: preview.filename, sizeBytes: stats.size, exportFormatPreset: 'preview_fast' };
+  }
+
+  const effectiveAspect = presetSpec?.aspectRatio || params.project.aspectRatio;
+
+  if (effectiveAspect === '9:16') {
+    const vert = await renderVariant(720, 1280, '9x16');
+    const stats = fs.statSync(vert.filePath);
+    return { filePath: vert.filePath, filename: vert.filename, sizeBytes: stats.size, exportFormatPreset: presetSpec?.id };
+  }
+
+  const landscape = await renderVariant(1280, 720, '16x9', {
+    subtitleMarginV: presetSpec?.subtitleMarginV,
+    audioBitrate: presetSpec?.audioBitrate,
+    faststart: presetSpec?.faststart,
+  });
   const stats = fs.statSync(landscape.filePath);
 
-  if (params.project.aspectRatio === 'both') {
-    const vertical = await renderVariant(720, 1280, '9x16');
+  if (effectiveAspect === 'both') {
+    const vertical = await renderVariant(720, 1280, '9x16', {
+      subtitleMarginV: presetSpec?.subtitleMarginV,
+      audioBitrate: presetSpec?.audioBitrate,
+      faststart: presetSpec?.faststart,
+    });
     return {
       filePath: landscape.filePath,
       filename: landscape.filename,
       sizeBytes: stats.size,
       verticalFilePath: vertical.filePath,
       verticalFilename: vertical.filename,
+      exportFormatPreset: presetSpec?.id,
     };
   }
 
-  return { filePath: landscape.filePath, filename: landscape.filename, sizeBytes: stats.size };
+  return { filePath: landscape.filePath, filename: landscape.filename, sizeBytes: stats.size, exportFormatPreset: presetSpec?.id };
 }
 
 function mapVisemeToRhubarb(viseme: StudioScene['phonemes'][number]['viseme']): RhubarbMouthCue['value'] {

@@ -686,10 +686,14 @@ async function encodeMp4FromSceneStream(params: {
   srtPath: string;
   burnSubtitles: boolean;
   watermark?: { imagePath: string; config: BrandWatermarkConfig } | null;
+  exportFormatPreset?: string;
 }): Promise<{ sceneVariances: Map<string, number> }> {
   const fps = 12;
   const frameW = params.outWidth < params.outHeight ? 270 : 480;
   const frameH = params.outWidth < params.outHeight ? 480 : 270;
+  const isReels = params.exportFormatPreset === 'social_reels_9x16';
+  const marginV = isReels ? 96 : 24;
+  const audioBitrate = isReels ? '192k' : '128k';
 
   // Concatenate cached scene WAV files via FFmpeg concat filter safely
   const wavConcatList = `${params.outFilePath}.wavlist.txt`;
@@ -705,7 +709,7 @@ async function encodeMp4FromSceneStream(params: {
 
   const escapedSrt = params.srtPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
   const vf = params.burnSubtitles
-    ? `scale=${params.outWidth}:${params.outHeight}:flags=lanczos,subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H0010141E,Outline=1,MarginV=24'`
+    ? `scale=${params.outWidth}:${params.outHeight}:flags=lanczos,subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H0010141E,Outline=1,MarginV=${marginV}'`
     : `scale=${params.outWidth}:${params.outHeight}:flags=lanczos`;
 
   const sceneVariances = new Map<string, number>();
@@ -743,7 +747,8 @@ async function encodeMp4FromSceneStream(params: {
         '-preset', 'ultrafast',
         '-pix_fmt', 'yuv420p',
         '-c:a', 'aac',
-        '-b:a', '128k',
+        '-b:a', audioBitrate,
+        ...(isReels ? ['-movflags', '+faststart'] : []),
         '-shortest',
         params.outFilePath,
       ];
@@ -944,6 +949,7 @@ export async function renderAndVerifyAutonomousProduction(params: {
         srtPath,
         burnSubtitles: true,
         watermark: watermarkAsset,
+        exportFormatPreset: run.exportFormatPreset,
       });
       variances = res.sceneVariances;
     } catch {
@@ -959,6 +965,7 @@ export async function renderAndVerifyAutonomousProduction(params: {
         srtPath,
         burnSubtitles: false,
         watermark: watermarkAsset,
+        exportFormatPreset: run.exportFormatPreset,
       });
       variances = res.sceneVariances;
     }

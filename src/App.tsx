@@ -72,6 +72,7 @@ import {
   TaskRoutingRule,
   UpdateCheckReport,
   VersionHistoryEntry,
+  VideoExportPresetId,
   VoiceProfile,
   WorkflowRunResult,
   WorkflowTemplate,
@@ -79,7 +80,12 @@ import {
 } from './types/workstation';
 import {
   Bookmark,
+  Box,
+  Cloud,
+  Gamepad2,
   Gauge,
+  MapPin,
+  Trophy,
   Video,
   Wrench,
 } from 'lucide-react';
@@ -123,6 +129,12 @@ import { HardwareIntelligenceView } from './components/HardwareIntelligenceView'
 import { ModelIntelligenceView } from './components/ModelIntelligenceView';
 import { VideoReferenceViews } from './components/VideoReferenceViews';
 import { GitHubSkillsViews } from './components/GitHubSkillsViews';
+import { GeminiSuiteView } from './components/GeminiSuiteView';
+import { EditableLayersAndWorldsView } from './components/EditableLayersAndWorldsView';
+import { MapsScoutView } from './components/MapsScoutView';
+import { ThreeStageView } from './components/ThreeStageView';
+import { CartoonArcadeGameView } from './components/CartoonArcadeGameView';
+import { CloudSyncView } from './components/CloudSyncView';
 
 interface BootstrapPayload {
   settings: WorkstationSettings;
@@ -164,6 +176,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'home', label: 'Home Dashboard', icon: Home },
       { id: 'ai-brain', label: 'AI Brain', icon: Brain },
+      { id: 'gemini-studio', label: 'Gemini Multimodal Lab', icon: Sparkles },
       { id: 'brain-status', label: 'AI Brain Integration Status', icon: Sparkles },
       { id: 'hardware-audit', label: 'Hardware Intelligence', icon: Cpu },
       { id: 'applications', label: 'AI Applications', icon: Store },
@@ -183,6 +196,10 @@ const NAV_GROUPS: Array<{
     title: 'CREATIVE PRODUCTION',
     items: [
       { id: 'auto-builder', label: 'Auto Builder · AI Director', icon: Bot },
+      { id: 'live-worlds-svg', label: 'SVG Layers & Genie Worlds', icon: Gamepad2 },
+      { id: 'three-stage', label: '3D Stage Pre-Viz', icon: Box },
+      { id: 'maps-scout', label: 'Location Scout (Maps)', icon: MapPin },
+      { id: 'cartoon-arcade', label: 'Studio Arcade Mini-Game', icon: Trophy },
       { id: 'youtube-studio', label: 'YouTube Reference Studio', icon: Video },
       { id: 'tiktok-studio', label: 'TikTok Reference Studio', icon: Film },
       { id: 'reference-library', label: 'Reference Library', icon: Bookmark },
@@ -204,6 +221,7 @@ const NAV_GROUPS: Array<{
     title: 'PROJECT AND WORKFLOW MANAGEMENT',
     items: [
       { id: 'projects', label: 'Projects', icon: FolderKanban },
+      { id: 'cloud-sync', label: 'Cloud Sync & SQL Database', icon: Cloud },
       { id: 'workflows', label: 'Workflow Builder', icon: Workflow },
       { id: 'templates', label: 'Production Templates', icon: Sparkles },
       { id: 'project-versions', label: 'Project History and Versions', icon: FolderClock },
@@ -244,6 +262,15 @@ export default function App() {
   const [showFirstRun, setShowFirstRun] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(
+    () => Boolean(typeof window !== 'undefined' && window.__gmpQuotaExceeded)
+  );
+
+  useEffect(() => {
+    const onQuota = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -469,6 +496,28 @@ export default function App() {
 
       {/* MAIN WORKSPACE COLUMN */}
       <div className="flex-1 flex flex-col min-w-0">
+        {gmpQuotaExceeded && (
+          <div className="sticky top-0 z-50 bg-amber-500 text-slate-950 px-4 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2 border-b border-amber-600">
+            <span>
+              Demo Google Maps API quota or authorization limit reached. Switch to your own key in AI Studio Secrets (<code className="font-mono">VITE_GOOGLE_MAPS_API_KEY</code>) or manage{' '}
+              <a
+                href="https://console.cloud.google.com/apis/credentials"
+                target="_blank"
+                rel="noreferrer"
+                className="underline font-semibold"
+              >
+                Google Cloud Credentials
+              </a>
+              .
+            </span>
+            <button
+              onClick={() => setGmpQuotaExceeded(false)}
+              className="px-2 py-0.5 rounded bg-slate-950/15 hover:bg-slate-950/25 font-semibold"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {/* TOP BAR WITH GLOBAL PROJECT SELECTOR */}
         <header className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#15181F] px-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -845,12 +894,15 @@ export default function App() {
                   await refreshAll();
                   return res.project;
                 }}
-                onRenderMp4={async (projectId, watermark) => {
+                onRenderMp4={async (projectId, watermark, exportFormatPreset?: VideoExportPresetId) => {
                   const res = await apiRequest<{ project: StudioProject }>(
                     `/api/studio/projects/${projectId}/render`,
                     {
                       method: 'POST',
-                      body: JSON.stringify(watermark ? { watermark } : {}),
+                      body: JSON.stringify({
+                        ...(watermark ? { watermark } : {}),
+                        ...(exportFormatPreset ? { exportFormatPreset } : {}),
+                      }),
                     }
                   );
                   await refreshAll();
@@ -1180,6 +1232,24 @@ export default function App() {
                 }}
               />
             )}
+
+            {activeNav === 'gemini-studio' && (
+              <GeminiSuiteView
+                projects={data.projects}
+                characters={data.characters}
+                assets={data.assets}
+              />
+            )}
+
+            {activeNav === 'live-worlds-svg' && <EditableLayersAndWorldsView />}
+
+            {activeNav === 'maps-scout' && <MapsScoutView />}
+
+            {activeNav === 'three-stage' && <ThreeStageView />}
+
+            {activeNav === 'cartoon-arcade' && <CartoonArcadeGameView />}
+
+            {activeNav === 'cloud-sync' && <CloudSyncView activeProject={activeProject || null} />}
           </main>
 
           {/* RIGHT CONTEXT INSPECTOR */}

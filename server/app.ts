@@ -33,6 +33,8 @@ import {
   TaskRoutingRule,
   TtsSynthesisResult,
   UpdateCheckReport,
+  VIDEO_EXPORT_PRESETS,
+  VideoExportPresetId,
   WorkflowTemplate,
   WorkstationSettings,
 } from '../src/types/workstation.js';
@@ -109,6 +111,9 @@ import {
   attachLiveTranslationWebSocket,
   getLiveTranslationServerConfig,
 } from './live-translate.js';
+import { createCloudRouter } from './cloud-routes.js';
+import { createGeminiSuiteRouter } from './gemini-suite.js';
+import { attachGeminiLiveWebSockets } from './gemini-live.js';
 import {
   renderHardwareAuditMarkdown,
   runCompleteHardwareAudit,
@@ -175,7 +180,9 @@ export function createWorkstationApp(options?: {
   const vault = new SecretVault(dataDir);
   const app = express();
 
+  app.use('/api/gemini', createGeminiSuiteRouter());
   app.use(express.json({ limit: '4mb' }));
+  app.use('/api/cloud', createCloudRouter());
 
   const getReleaseArtifacts = (): ReleaseArtifact[] => {
     const manifestPath = path.join(releaseDir, 'release-manifest.json');
@@ -2708,6 +2715,7 @@ export function createWorkstationApp(options?: {
       episodeNumber?: number;
       language?: 'nepali' | 'english' | 'bilingual';
       aspectRatio?: '9:16' | '16:9' | 'both';
+      exportFormatPreset?: VideoExportPresetId;
       targetDurationSec?: number;
       animationStyle?: string;
       storyInput?: string;
@@ -2716,6 +2724,14 @@ export function createWorkstationApp(options?: {
       assetIds?: string[];
       referenceId?: string | null;
     };
+
+    const presetSpec = body.exportFormatPreset
+      ? VIDEO_EXPORT_PRESETS.find((p) => p.id === body.exportFormatPreset)
+      : undefined;
+    const resolvedAspectRatio: '9:16' | '16:9' | 'both' =
+      presetSpec && presetSpec.id !== 'preview_fast'
+        ? presetSpec.aspectRatio
+        : body.aspectRatio || '16:9';
 
     const linkedRef = body.referenceId ? db.getVideoReference(body.referenceId) : null;
     const allChars = db.getCharacters();
@@ -2734,7 +2750,7 @@ export function createWorkstationApp(options?: {
       creationMode: body.creationMode || 'title',
       moralLesson: body.moralLesson || 'Kindness, curiosity, and teamwork solve every problem.',
       language: body.language || 'bilingual',
-      aspectRatio: body.aspectRatio || '16:9',
+      aspectRatio: resolvedAspectRatio,
       targetDurationSec: Number(body.targetDurationSec) || 24,
       animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
       storyInput: `${body.storyInput || linkedRef?.adaptationBrief?.storyPremise || ''}${refPromptSuffix}`,
@@ -2763,7 +2779,8 @@ export function createWorkstationApp(options?: {
       seriesName: body.seriesName || 'Himalayan Village Tales',
       episodeNumber: Number(body.episodeNumber) || 1,
       language: body.language || 'bilingual',
-      aspectRatio: body.aspectRatio || '16:9',
+      aspectRatio: resolvedAspectRatio,
+      exportFormatPreset: presetSpec?.id,
       targetDurationSec: Number(body.targetDurationSec) || 24,
       animationStyle: body.animationStyle || '2D Reusable Puppet Rig',
       storyInput: body.storyInput || linkedRef?.adaptationBrief?.storyPremise || '',
@@ -2819,9 +2836,17 @@ export function createWorkstationApp(options?: {
     const patch = req.body as Partial<StudioProject> & { revisionSummary?: string };
     const { revisionSummary, ...projectPatch } = patch;
     const now = new Date().toISOString();
+    const presetSpec = projectPatch.exportFormatPreset
+      ? VIDEO_EXPORT_PRESETS.find((p) => p.id === projectPatch.exportFormatPreset)
+      : undefined;
     const updated: StudioProject = {
       ...existing,
       ...projectPatch,
+      exportFormatPreset: presetSpec ? presetSpec.id : existing.exportFormatPreset,
+      aspectRatio:
+        presetSpec && presetSpec.id !== 'preview_fast'
+          ? presetSpec.aspectRatio
+          : projectPatch.aspectRatio || existing.aspectRatio,
       watermark:
         projectPatch.watermark !== undefined
           ? sanitizeWatermarkConfig(projectPatch.watermark, existing.watermark || db.getSettings().watermark)
@@ -3573,19 +3598,35 @@ export function createWorkstationApp(options?: {
     db.upsertTask(task);
 
     try {
-      const reqWatermark = (req.body as { watermark?: StudioProject['watermark'] } | undefined)?.watermark;
+      const renderBody = (req.body as {
+        watermark?: StudioProject['watermark'];
+        exportFormatPreset?: VideoExportPresetId;
+      } | undefined);
+      const reqWatermark = renderBody?.watermark;
       const effectiveWatermark = reqWatermark
         ? sanitizeWatermarkConfig(reqWatermark, project.watermark || db.getSettings().watermark)
         : sanitizeWatermarkConfig(project.watermark || db.getSettings().watermark);
+      const requestedPresetId = renderBody?.exportFormatPreset ?? project.exportFormatPreset;
+      const presetSpec = requestedPresetId
+        ? VIDEO_EXPORT_PRESETS.find((p) => p.id === requestedPresetId)
+        : undefined;
+      if (presetSpec) {
+        project.exportFormatPreset = presetSpec.id;
+        if (presetSpec.id !== 'preview_fast') {
+          project.aspectRatio = presetSpec.aspectRatio;
+        }
+      }
       const rendered = await renderProjectWithFfmpeg({
         project,
         outputDir,
         voices: db.getVoices(),
         characters: db.getCharacters(),
         watermark: effectiveWatermark,
+        exportFormatPreset: presetSpec?.id,
       });
       const doneAt = new Date().toISOString();
       project.watermark = effectiveWatermark;
+      project.exportFormatPreset = rendered.exportFormatPreset ?? presetSpec?.id ?? project.exportFormatPreset;
       project.stages = buildStages(25);
       project.status = 'completed';
       project.progress = 100;
@@ -3601,13 +3642,15 @@ export function createWorkstationApp(options?: {
       task.progress = 100;
       task.stage = rendered.verticalFilename
         ? 'Exported dual 16:9 + 9:16 MP4'
-        : 'Exported playable MP4';
+        : presetSpec?.id === 'social_reels_9x16'
+          ? 'Exported 9:16 Social Reels MP4 (1080×1920)'
+          : 'Exported playable MP4';
       task.outputPath = rendered.filePath;
       task.completedAt = doneAt;
       task.logs.push(
         `[${doneAt}] FFmpeg exported ${rendered.filename} (${rendered.sizeBytes} bytes)${
           rendered.verticalFilename ? ` + vertical ${rendered.verticalFilename}` : ''
-        }.`
+        }${presetSpec ? ` [preset: ${presetSpec.label}]` : ''}.`
       );
       db.upsertTask(task);
 
@@ -3617,7 +3660,9 @@ export function createWorkstationApp(options?: {
         title: `Video Exported: ${project.title}`,
         message: rendered.verticalFilename
           ? `Rendered 16:9 & 9:16 MP4s (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready.`
-          : `Rendered MP4 (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready for playback.`,
+          : presetSpec?.id === 'social_reels_9x16'
+            ? `Rendered Social Media Vertical 9:16 Reels MP4 (1080×1920, ${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready.`
+            : `Rendered MP4 (${(rendered.sizeBytes / 1024).toFixed(1)} KB) ready for playback.`,
         targetSection: 'video-studio',
         read: false,
         createdAt: doneAt,
@@ -3625,7 +3670,7 @@ export function createWorkstationApp(options?: {
       db.addAuditLog(
         'INFO',
         'VideoStudio',
-        `Exported MP4 ${rendered.filename}${rendered.verticalFilename ? ` & ${rendered.verticalFilename}` : ''} via FFmpeg.`
+        `Exported MP4 ${rendered.filename}${rendered.verticalFilename ? ` & ${rendered.verticalFilename}` : ''}${presetSpec ? ` (${presetSpec.id})` : ''} via FFmpeg.`
       );
       res.json({ project, task, projects: db.getProjects(), tasks: db.getTasks() });
     } catch (err) {
@@ -3996,6 +4041,7 @@ export function createWorkstationApp(options?: {
       preferredLanguage?: AutonomousProductionRun['preferredLanguage'];
       aspectRatio?: AutonomousProductionRun['aspectRatio'];
       qualityPreset?: AutonomousProductionRun['qualityPreset'];
+      exportFormatPreset?: VideoExportPresetId;
       targetDurationSec?: number;
       animationStyle?: string;
       watermark?: AutonomousProductionRun['watermark'];
@@ -4022,6 +4068,22 @@ export function createWorkstationApp(options?: {
       ? sanitizeWatermarkConfig(body.watermark, db.getSettings().watermark)
       : sanitizeWatermarkConfig(db.getSettings().watermark);
 
+    const runPresetSpec = body?.exportFormatPreset
+      ? VIDEO_EXPORT_PRESETS.find((p) => p.id === body.exportFormatPreset)
+      : undefined;
+    const resolvedRunAspect: AutonomousProductionRun['aspectRatio'] =
+      runPresetSpec && runPresetSpec.id !== 'preview_fast'
+        ? runPresetSpec.aspectRatio
+        : body?.aspectRatio || linkedRef?.adaptationBrief?.aspectRatio || 'both';
+    const resolvedRunQuality: AutonomousProductionRun['qualityPreset'] =
+      runPresetSpec?.id === 'social_reels_9x16'
+        ? '1080p'
+        : runPresetSpec?.id === 'preview_fast'
+          ? 'preview_480p'
+          : runPresetSpec?.id === 'standard_hd'
+            ? '720p'
+            : body?.qualityPreset || '1080p';
+
     const run = createInitialAutonomousRun({
       title: String(body?.title || linkedRef?.adaptationBrief?.projectTitle || userPrompt.slice(0, 48) || 'Autonomous Story').trim(),
       inputMode: body?.inputMode || (body?.storyInput && body.storyInput.length > 180 ? 'complete_story' : 'prompt'),
@@ -4029,8 +4091,9 @@ export function createWorkstationApp(options?: {
       userPrompt,
       storyInput: String(body?.storyInput || refStoryFallback || ''),
       preferredLanguage: body?.preferredLanguage || linkedRef?.adaptationBrief?.targetLanguage || 'bilingual',
-      aspectRatio: body?.aspectRatio || linkedRef?.adaptationBrief?.aspectRatio || 'both',
-      qualityPreset: body?.qualityPreset || '1080p',
+      aspectRatio: resolvedRunAspect,
+      qualityPreset: resolvedRunQuality,
+      exportFormatPreset: runPresetSpec?.id,
       targetDurationSec: Number(body?.targetDurationSec) || 24,
       animationStyle: String(body?.animationStyle || '2D Reusable Puppet Rig'),
       watermark: effectiveRunWatermark,
@@ -4941,12 +5004,18 @@ export function createWorkstationApp(options?: {
     });
   });
 
-  const attachLiveTranslation = (httpServer: import('node:http').Server) =>
-    attachLiveTranslationWebSocket(httpServer, {
+  const attachLiveTranslation = (httpServer: import('node:http').Server) => {
+    attachGeminiLiveWebSockets(httpServer, {
+      onAudit: (level, message) => {
+        db.addAuditLog(level, 'GeminiLive', message);
+      },
+    });
+    return attachLiveTranslationWebSocket(httpServer, {
       onAudit: (level, message) => {
         db.addAuditLog(level, 'LiveTranslation', message);
       },
     });
+  };
 
   return { app, db, vault, dataDir, attachLiveTranslation };
 }

@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable primitives
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 80 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateAccount(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncKind(kind) {
+      return kind in [
+        'project_snapshot',
+        'world_preset',
+        'svg_layer_asset',
+        'research_note',
+        'stage_scene',
+        'arcade_score'
+      ];
+    }
+
+    function isValidWorkstationSyncRecord(data) {
+      return data.keys().hasAll(['ownerId', 'kind', 'title', 'summary', 'status', 'tags', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'kind', 'title', 'summary', 'status', 'tags', 'scoreValue', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.kind is string &&
+        isValidSyncKind(data.kind) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.summary is string &&
+        data.summary.size() <= 1000 &&
+        data.status in ['active', 'archived'] &&
+        data.tags is list &&
+        data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+        (!('scoreValue' in data) || data.scoreValue is number) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkstationSyncNote(data, recordId) {
+      return data.keys().hasAll(['ownerId', 'recordId', 'body', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'recordId', 'body', 'status', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.recordId is string &&
+        isValidId(data.recordId) &&
+        data.recordId == recordId &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 1000 &&
+        data.status in ['open', 'locked'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Pillar 6: Split PII vs Public User Profile
+    match /users/{userId}/public/profile {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /users/{userId}/private/account {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPrivateAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserPrivateAccount(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Workstation Sync Records (Eight Pillars)
+    match /workstationSync/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidWorkstationSyncRecord(incoming()) &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidWorkstationSyncRecord(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status != 'archived' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'tags', 'scoreValue', 'updatedAt']) ||
+          (incoming().status == 'archived' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+
+      // Master Gate Subcollection: Notes must link to an existing parent owned by request.auth.uid
+      match /notes/{noteId} {
+        allow get: if isSignedIn() &&
+          isValidId(recordId) &&
+          isValidId(noteId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/workstationSync/$(recordId)).data.ownerId == request.auth.uid;
+
+        allow list: if isSignedIn() &&
+          isValidId(recordId) &&
+          resource.data.ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/workstationSync/$(recordId)).data.ownerId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(recordId) &&
+          isValidId(noteId) &&
+          isValidWorkstationSyncNote(incoming(), recordId) &&
+          incoming().status == 'open' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/workstationSync/$(recordId)) &&
+          get(/databases/$(database)/documents/workstationSync/$(recordId)).data.ownerId == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(recordId) &&
+          isValidId(noteId) &&
+          isValidWorkstationSyncNote(incoming(), recordId) &&
+          existing().ownerId == request.auth.uid &&
+          existing().status != 'locked' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']) ||
+            (incoming().status == 'locked' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          ) &&
+          get(/databases/$(database)/documents/workstationSync/$(recordId)).data.ownerId == request.auth.uid;
+
+        allow delete: if isSignedIn() &&
+          isValidId(recordId) &&
+          isValidId(noteId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/workstationSync/$(recordId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

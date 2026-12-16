@@ -27,6 +27,8 @@ import {
   DEFAULT_BRAND_WATERMARK,
   HardwareTelemetry,
   PreflightReport,
+  VIDEO_EXPORT_PRESETS,
+  VideoExportPresetId,
   WorkstationSettings,
 } from '../types/workstation';
 import { WatermarkSettingsPanel } from './WatermarkSettingsPanel';
@@ -83,6 +85,7 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
   const [preferredLanguage, setPreferredLanguage] = useState<AutonomousProductionRun['preferredLanguage']>('bilingual');
   const [aspectRatio, setAspectRatio] = useState<AutonomousProductionRun['aspectRatio']>('both');
   const [qualityPreset, setQualityPreset] = useState<AutonomousProductionRun['qualityPreset']>('1080p');
+  const [exportFormatPreset, setExportFormatPreset] = useState<VideoExportPresetId>('dual_master');
   const [targetDurationSec, setTargetDurationSec] = useState(24);
   const [animationStyle, setAnimationStyle] = useState('2D Reusable Puppet Rig');
   const [watermarkConfig, setWatermarkConfig] = useState<BrandWatermarkConfig>(
@@ -211,6 +214,7 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
           preferredLanguage,
           aspectRatio,
           qualityPreset,
+          exportFormatPreset,
           targetDurationSec,
           animationStyle,
           watermark: watermarkConfig,
@@ -572,6 +576,36 @@ export const AutoBuilderView: React.FC<AutoBuilderViewProps> = ({
                   <option value="1080p">1080p Full HD (1920x1080 / 1080x1920)</option>
                   <option value="720p">720p Balanced</option>
                   <option value="preview_480p">480p Fast Preview</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Export Format Preset</label>
+                <select
+                  value={exportFormatPreset}
+                  onChange={(e) => {
+                    const nextId = e.target.value as VideoExportPresetId;
+                    setExportFormatPreset(nextId);
+                    const spec = VIDEO_EXPORT_PRESETS.find((p) => p.id === nextId);
+                    if (spec) {
+                      if (spec.id !== 'preview_fast') setAspectRatio(spec.aspectRatio);
+                      setQualityPreset(
+                        spec.id === 'social_reels_9x16'
+                          ? '1080p'
+                          : spec.id === 'preview_fast'
+                            ? 'preview_480p'
+                            : spec.id === 'standard_hd'
+                              ? '720p'
+                              : '1080p'
+                      );
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111317]"
+                >
+                  {VIDEO_EXPORT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>

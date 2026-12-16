@@ -18,7 +18,7 @@ if /i "%~1"=="/silent" (
 )
 
 set "SETUP_CMD_PATH=%~f0"
-powershell -NoProfile -ExecutionPolicy Bypass -STA %WIN_FLAG% -Command "$raw = Get-Content -LiteralPath $env:SETUP_CMD_PATH -Raw; $m = [regex]::Match($raw, '(?s)#__PS_START__\r?\n(.*?)\r?\n#__PS_END__'); if (-not $m.Success) { throw 'Embedded installer script missing.' }; $tmpPs = Join-Path $env:TEMP 'LocalAIWorkstationSetup.ps1'; Set-Content -LiteralPath $tmpPs -Value $m.Groups[1].Value -Encoding UTF8; & $tmpPs -ZipUrl 'http://127.0.0.1:3000/api/release/download/Local-AI-Workstation-Portable.zip' -ExpectedSha '3C4F0B733469007942E643D74DD4997C24A29800D58154DB857B24B77EA7DE1C' -SilentMode ('%SILENT_VAL%' -eq '1')"
+powershell -NoProfile -ExecutionPolicy Bypass -STA %WIN_FLAG% -Command "$raw = Get-Content -LiteralPath $env:SETUP_CMD_PATH -Raw; $m = [regex]::Match($raw, '(?s)#__PS_START__\r?\n(.*?)\r?\n#__PS_END__'); if (-not $m.Success) { throw 'Embedded installer script missing.' }; $tmpPs = Join-Path $env:TEMP 'LocalAIWorkstationSetup.ps1'; Set-Content -LiteralPath $tmpPs -Value $m.Groups[1].Value -Encoding UTF8; & $tmpPs -ZipUrl 'http://127.0.0.1:3000/api/release/download/Local-AI-Workstation-Portable.zip' -ExpectedSha '243C629D62E92A3EDD1DF1A11EC4313C7B242C6B7C759873E5227294A0C296E1' -SilentMode ('%SILENT_VAL%' -eq '1')"
 set "ERR=%errorlevel%"
 if not "%ERR%"=="0" (
   echo [ERROR] Setup failed (code %ERR%). See %%TEMP%%\LocalAIWorkstationSetup.log

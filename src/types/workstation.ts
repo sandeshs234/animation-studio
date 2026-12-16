@@ -45,9 +45,80 @@ export type NavSectionId =
   | 'tiktok-studio'
   | 'reference-library'
   | 'integrated-tools'
-  | 'brain-status';
+  | 'brain-status'
+  | 'gemini-studio'
+  | 'live-worlds-svg'
+  | 'maps-scout'
+  | 'three-stage'
+  | 'cartoon-arcade'
+  | 'cloud-sync';
 
 export type ResourceProfileId = 'low_resource' | 'balanced' | 'max_quality' | 'offline';
+
+export type VideoExportPresetId =
+  | 'standard_hd'
+  | 'social_reels_9x16'
+  | 'dual_master'
+  | 'preview_fast';
+
+export interface VideoExportPresetSpec {
+  id: VideoExportPresetId;
+  label: string;
+  aspectRatio: '9:16' | '16:9' | 'both';
+  width: number;
+  height: number;
+  audioBitrate: string;
+  subtitleMarginV: number;
+  faststart: boolean;
+  description: string;
+}
+
+export const VIDEO_EXPORT_PRESETS: VideoExportPresetSpec[] = [
+  {
+    id: 'standard_hd',
+    label: 'Standard 16:9 HD (1280×720)',
+    aspectRatio: '16:9',
+    width: 1280,
+    height: 720,
+    audioBitrate: '128k',
+    subtitleMarginV: 24,
+    faststart: false,
+    description: 'Balanced 16:9 widescreen MP4 for YouTube episodes and desktop playback.',
+  },
+  {
+    id: 'social_reels_9x16',
+    label: 'Social Media Vertical 9:16 Reels (1080×1920)',
+    aspectRatio: '9:16',
+    width: 1080,
+    height: 1920,
+    audioBitrate: '192k',
+    subtitleMarginV: 96,
+    faststart: true,
+    description: 'Full HD 9:16 portrait MP4 with elevated Reels/TikTok/Shorts safe-zone captions, 192k AAC audio, and +faststart streaming.',
+  },
+  {
+    id: 'dual_master',
+    label: 'Dual 16:9 + 9:16 Master Bundle',
+    aspectRatio: 'both',
+    width: 1280,
+    height: 720,
+    audioBitrate: '128k',
+    subtitleMarginV: 32,
+    faststart: true,
+    description: 'Exports both 16:9 landscape episode and 9:16 vertical companion cut in one pass.',
+  },
+  {
+    id: 'preview_fast',
+    label: 'Quick Draft Preview (480p)',
+    aspectRatio: '16:9',
+    width: 854,
+    height: 480,
+    audioBitrate: '96k',
+    subtitleMarginV: 20,
+    faststart: false,
+    description: 'Lightweight 480p check encode for rapid timing and continuity review.',
+  },
+];
 
 export interface DriveInfo {
   mount: string;
@@ -770,6 +841,7 @@ export interface StudioProject {
     musicPct: number;
   };
   watermark?: BrandWatermarkConfig;
+  exportFormatPreset?: VideoExportPresetId;
   continuityVerified: boolean;
   referenceId?: string | null;
   referenceBrief?: OriginalAdaptationBrief | null;
@@ -1289,6 +1361,7 @@ export interface AutonomousProductionRun {
   preferredLanguage: 'nepali' | 'english' | 'bilingual';
   aspectRatio: '16:9' | '9:16' | 'both';
   qualityPreset: '1080p' | '720p' | 'preview_480p';
+  exportFormatPreset?: VideoExportPresetId;
   targetDurationSec: number;
   animationStyle: string;
   watermark?: BrandWatermarkConfig;

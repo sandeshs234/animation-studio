@@ -45,6 +45,7 @@ export function createInitialAutonomousRun(params: {
   preferredLanguage: AutonomousProductionRun['preferredLanguage'];
   aspectRatio: AutonomousProductionRun['aspectRatio'];
   qualityPreset: AutonomousProductionRun['qualityPreset'];
+  exportFormatPreset?: AutonomousProductionRun['exportFormatPreset'];
   targetDurationSec: number;
   animationStyle: string;
   watermark?: BrandWatermarkConfig;
@@ -64,6 +65,7 @@ export function createInitialAutonomousRun(params: {
     preferredLanguage: params.preferredLanguage,
     aspectRatio: params.aspectRatio,
     qualityPreset: params.qualityPreset,
+    exportFormatPreset: params.exportFormatPreset,
     targetDurationSec: Math.max(12, Math.min(180, params.targetDurationSec || 24)),
     animationStyle: params.animationStyle || '2D Reusable Puppet Rig',
     watermark: params.watermark,
@@ -246,6 +248,7 @@ export async function executeAutonomousProductionPipeline(params: {
         episodeNumber: 1,
         language: run.preferredLanguage,
         aspectRatio: run.aspectRatio,
+        exportFormatPreset: run.exportFormatPreset,
         targetDurationSec: run.targetDurationSec,
         animationStyle: run.animationStyle,
         storyInput: storyPack.rawStoryText,
